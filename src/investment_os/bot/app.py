@@ -90,6 +90,12 @@ def create_bot_application(settings: Settings) -> Application:
             guard(build_document_upload_handler(session_factory)),
         )
     )
+    app.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND,
+            guard(handlers["ask"]),
+        )
+    )
     app.add_handler(CallbackQueryHandler(guard(build_callback_handler(session_factory))))
 
     app.add_error_handler(_bot_error_handler)

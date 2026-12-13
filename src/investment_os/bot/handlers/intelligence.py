@@ -21,6 +21,7 @@ from investment_os.agents.specialists import (
     run_all_agents,
 )
 from investment_os.bot.formatting import DIVIDER, llm_to_html, pnl_badge, progress_bar
+from investment_os.bot.memory import ConversationMemory
 from investment_os.core.config import get_settings
 from investment_os.db.models import (
     Alert,
@@ -28,13 +29,18 @@ from investment_os.db.models import (
     EpistemicType,
     FxRate,
     Holding,
+    InvestorProfile,
     MarketPrice,
     NewsEvent,
     PortfolioSnapshot,
     Recommendation,
     SecurityMaster,
+    TaxRule,
+    UserFeedback,
     WatchlistItem,
 )
+from investment_os.engines.analytics import scan_tax_loss_harvesting
+from investment_os.engines.multi_asset import evaluate_multi_asset_allocation
 from investment_os.engines.portfolio import compute_provisional_xirr, reconcile_latest_snapshot
 from investment_os.engines.risk import (
     compute_statistical_risk_metrics,
@@ -54,8 +60,13 @@ def _esc(val: object) -> str:
     return html.escape(str(val))
 
 
-def build_intelligence_handlers(session_factory: Callable[[], Session], redis_client=None):
+def build_intelligence_handlers(
+    session_factory: Callable[[], Session],
+    redis_client=None,
+    memory: ConversationMemory | None = None,
+):
     """Build all visually polished, data-backed Telegram commands."""
+    chat_memory = memory or ConversationMemory(redis_client=redis_client)
 
     async def portfolio_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         with session_factory() as db:
@@ -789,43 +800,128 @@ def build_intelligence_handlers(session_factory: Callable[[], Session], redis_cl
             parse_mode=ParseMode.HTML,
         )
 
+    async def clear_chat_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        user_id = update.effective_user.id if update.effective_user else 0
+        chat_memory.clear(user_id)
+        await update.effective_message.reply_text(
+            "🧹 <b>Conversation memory cleared.</b> Starting fresh!",
+            parse_mode=ParseMode.HTML,
+        )
+
     async def ask_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         raw_text = (update.effective_message.text or "").strip()
         question = raw_text[4:].strip() if raw_text.lower().startswith("/ask") else raw_text
         if not question:
             await update.effective_message.reply_text(
                 "💬 <b>Ask Investment OS</b>\n"
-                "<blockquote>Try: <code>/ask Which holding has the biggest risk?</code></blockquote>",
+                "<blockquote>Just type your question directly (or use <code>/ask ...</code>). "
+                "I remember our ongoing conversation! Use /clear_chat to reset memory.</blockquote>",
                 parse_mode=ParseMode.HTML,
             )
             return
 
-        with session_factory() as db:
-            summary = reconcile_latest_snapshot(db, persist_findings=False)
-            risk = evaluate_portfolio_risk(db)
-            tax_res = IndiaUsTaxStrategistAgent(db, redis_client=redis_client).run(trigger="user_command")
+        user_id = update.effective_user.id if update.effective_user else 0
+        quoted_reply = ""
+        if (
+            update.effective_message
+            and getattr(update.effective_message, "reply_to_message", None)
+            and getattr(update.effective_message.reply_to_message, "text", None)
+        ):
+            quoted_reply = f"\n[User replied directly to message]: {update.effective_message.reply_to_message.text[:500]}\n"
 
-        llm = build_llm_client(get_settings())
-        grounding = (
-            f"Snapshot: date={summary.snapshot_date}, total_mv=${summary.total_market_value_usd}, "
-            f"largest={risk.largest_position_ticker} ({risk.largest_position_pct}%), "
-            f"leveraged_etfs={risk.leveraged_exposure_pct}% ({risk.leveraged_tickers}), "
-            f"warnings={[w.message for w in risk.warnings]}, tax={tax_res.summary}."
+        with session_factory() as db:
+            ma = evaluate_multi_asset_allocation(db)
+            xirr = compute_provisional_xirr(db)
+            risk = evaluate_portfolio_risk(db)
+            div = evaluate_diversification(db)
+            harvest = scan_tax_loss_harvesting(db)
+            tax_rules = db.query(TaxRule).filter_by(financial_year="FY2026-27").all()
+            profile_rows = db.query(InvestorProfile).all()
+            journals = (
+                db.query(UserFeedback)
+                .filter_by(feedback_type="decision_journal")
+                .order_by(UserFeedback.created_at.desc())
+                .limit(5)
+                .all()
+            )
+            latest_us = (
+                db.query(PortfolioSnapshot)
+                .filter_by(source="indmoney_holdings_report")
+                .order_by(PortfolioSnapshot.snapshot_date.desc(), PortfolioSnapshot.created_at.desc())
+                .first()
+            )
+            us_holdings = (
+                db.query(Holding).filter_by(snapshot_id=latest_us.id).all() if latest_us else []
+            )
+            latest_in = (
+                db.query(PortfolioSnapshot)
+                .filter_by(source="indian_holdings_report")
+                .order_by(PortfolioSnapshot.snapshot_date.desc(), PortfolioSnapshot.created_at.desc())
+                .first()
+            )
+            in_holdings = (
+                db.query(Holding).filter_by(snapshot_id=latest_in.id).all() if latest_in else []
+            )
+
+        us_str = ", ".join(
+            f"{h.ticker} (${h.market_value_usd}, PnL ${h.unrealised_pnl_usd})"
+            for h in us_holdings
         )
+        in_str = ", ".join(
+            f"{h.ticker} (₹{h.market_value_usd}, PnL ₹{h.unrealised_pnl_usd})"
+            for h in in_holdings
+        )
+        tax_str = "; ".join(
+            f"{r.rule_name} [{r.jurisdiction}]: {r.parameters} (Open: {r.unresolved_questions})"
+            for r in tax_rules
+        )
+        missing_profile = [
+            p.field_key for p in profile_rows if p.field_value.get("value") is None and "target_inr" not in p.field_value
+        ]
+        journal_str = "; ".join(j.user_note for j in journals) or "None"
+
+        grounding = (
+            f"Multi-Asset Net Worth: ₹{ma.total_net_worth_inr:,} (USD {ma.usd_exposure_pct}% / INR {ma.inr_exposure_pct}%, FX ₹{ma.usd_inr_rate}/$).\n"
+            f"US Holdings ({latest_us.snapshot_date if latest_us else 'N/A'}): {us_str or 'None'}.\n"
+            f"India MF Holdings ({latest_in.snapshot_date if latest_in else 'N/A'}): {in_str or 'None'}.\n"
+            f"Provisional US XIRR: {xirr.xirr_pct}% ({xirr.status}).\n"
+            f"Risk & Diversification: Effective N={div.effective_positions_n}, Leverage={div.total_leverage_multiplier}x, "
+            f"Warnings={[w.message for w in risk.warnings]}.\n"
+            f"Harvestable Losses: -${harvest.total_harvestable_loss_usd} (-₹{harvest.total_harvestable_loss_inr}) across {[c.ticker for c in harvest.candidates]}.\n"
+            f"FY2026-27 Tax Rules: {tax_str}.\n"
+            f"Missing Profile Fields: {missing_profile}.\n"
+            f"Decision Journal: {journal_str}."
+        )
+
+        prior_chat = chat_memory.format_for_prompt(user_id)
+        llm = build_llm_client(get_settings())
         try:
             reply = llm.generate(
                 system_prompt=(
-                    "You are Investment OS. Answer in 3-4 crisp bullet points (under 110 words total) "
-                    "using ONLY the provided portfolio facts. Never invent prices or claim to execute trades."
+                    "You are Investment OS, an intelligent, conversational Chief Investment Officer & India-US "
+                    "tax research assistant. RULES:\n"
+                    "1. Read the Conversation History carefully and respond DIRECTLY to the user's LATEST message.\n"
+                    "2. NEVER repeat generic portfolio summary bullets you already said in earlier turns!\n"
+                    "3. If the user wants step-by-step help (e.g. preparing India-US tax data before a CA review), "
+                    "engage actively: list the exact 2-3 inputs needed next (e.g. FY2026-27 LRS remittance total, "
+                    "US dividend total, carried-forward losses) and walk them through it interactively.\n"
+                    "4. Never invent prices/tax rates or claim to execute trades. Keep replies crisp (under 160 words)."
                 ),
-                user_prompt=f"Facts:\n{grounding}\n\nQuestion: {question}",
+                user_prompt=(
+                    f"=== LIVE PORTFOLIO & TAX CONTEXT ===\n{grounding}\n\n"
+                    f"=== CONVERSATION HISTORY ===\n{prior_chat}\n"
+                    f"{quoted_reply}\n"
+                    f"=== USER'S LATEST MESSAGE ===\n{question}"
+                ),
                 tier="cloud_primary",
             )
             if reply.available and reply.text:
+                chat_memory.append(user_id, "user", question)
+                chat_memory.append(user_id, "assistant", reply.text)
                 msg = (
                     f"💬 <b>Investment OS</b>  •  <i>{_esc(reply.model)}</i>\n{DIVIDER}\n"
                     f"<blockquote>{llm_to_html(reply.text)}</blockquote>\n"
-                    "<i>Decision-support only · Execute trades manually.</i>"
+                    "<i>Reply directly to keep chatting · /clear_chat to reset memory.</i>"
                 )
                 await update.effective_message.reply_text(msg, parse_mode=ParseMode.HTML)
                 return
@@ -862,6 +958,7 @@ def build_intelligence_handlers(session_factory: Callable[[], Session], redis_cl
         "news": news_cmd,
         "alerts": alerts_cmd,
         "ask": ask_cmd,
+        "clear_chat": clear_chat_cmd,
     }
 
 

@@ -119,6 +119,7 @@ async def test_full_telegram_intelligence_commands(db_session_factory, tmp_path)
         "news",
         "alerts",
         "ask",
+        "clear_chat",
     }
     assert set(handlers.keys()) == expected_cmds
 

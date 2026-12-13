@@ -19,6 +19,7 @@ from investment_os.db.models import (
     SecurityMaster,
     TaxRule,
     Transaction,
+    UserFeedback,
 )
 from investment_os.engines.portfolio import reconcile_latest_snapshot
 from investment_os.engines.risk import evaluate_portfolio_risk
@@ -250,20 +251,38 @@ class EventAlertMonitorAgent(BaseAgent):
 
 
 class BehaviourAnalystAgent(BaseAgent):
-    """A7: Evaluates decision patterns from recorded transaction history."""
+    """A7: Evaluates decision patterns & Decision Journal coverage."""
 
     agent_id = "behaviour_analyst"
 
     def execute(self, context: dict[str, Any]) -> AgentResult:
         total_txns = self._db.query(Transaction).count()
         sells = self._db.query(Transaction).filter_by(txn_type="SELL").count()
-        gaps = ["No user thesis/feedback entries linked to historical trades yet."] if total_txns else []
+        journals = (
+            self._db.query(UserFeedback)
+            .filter_by(feedback_type="decision_journal")
+            .order_by(UserFeedback.created_at.desc())
+            .all()
+        )
+        journal_count = len(journals)
+        gaps = (
+            ["Log trade theses with /journal <TICKER> <reason> to unlock full behavioural scoring."]
+            if journal_count == 0
+            else []
+        )
         return AgentResult(
             agent_id=self.agent_id,
-            summary=f"Reviewed {total_txns} historical transactions ({sells} sells). Decision quality review requires thesis logs.",
-            confidence="MEDIUM" if total_txns else "LOW",
+            summary=(
+                f"Reviewed {total_txns} trades ({sells} sells) & {journal_count} Decision Journal entry(ies)."
+            ),
+            confidence="HIGH" if journal_count >= 3 else ("MEDIUM" if total_txns else "LOW"),
             data_gaps=gaps,
-            payload={"total_transactions": total_txns, "sell_transactions": sells},
+            payload={
+                "total_transactions": total_txns,
+                "sell_transactions": sells,
+                "journal_entries": journal_count,
+                "recent_journal_notes": [j.user_note for j in journals[:5]],
+            },
         )
 
 

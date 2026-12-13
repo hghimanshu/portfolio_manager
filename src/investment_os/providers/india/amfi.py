@@ -108,3 +108,67 @@ class AmfiMfProvider:
             source_url=url,
             fetched_at=datetime.now(UTC),
         )
+
+
+# Default mapping from imported Indian MF tickers to official AMFI Direct Growth scheme codes
+USER_MF_AMFI_MAP: dict[str, str] = {
+    "MO_GOLD_SILVER_FOF": "150643",  # Motilal Oswal Gold and Silver ETFs FoF Direct Growth
+    "MIRAE_ELSS_DIRECT": "135781",   # Mirae Asset ELSS Tax Saver Fund Direct Growth
+    "BANDHAN_ELSS_DIRECT": "118482",  # Bandhan ELSS Tax Saver Fund Direct Growth
+}
+
+
+async def reprice_indian_mfs_from_amfi(
+    db,
+    provider: AmfiMfProvider | None = None,
+    scheme_map: dict[str, str] | None = None,
+) -> dict[str, object]:
+    """Auto-reprice held Indian Mutual Funds using official live AMFI NAVs."""
+    from investment_os.db.models import AuditLog, Holding, PortfolioSnapshot
+
+    amfi = provider or AmfiMfProvider()
+    mapping = scheme_map or USER_MF_AMFI_MAP
+    snap = (
+        db.query(PortfolioSnapshot)
+        .filter_by(source="indian_holdings_report")
+        .order_by(PortfolioSnapshot.snapshot_date.desc(), PortfolioSnapshot.created_at.desc())
+        .first()
+    )
+    if snap is None:
+        return {"updated": 0, "total_value_inr": "0", "errors": ["No Indian holdings snapshot found."]}
+
+    holdings = db.query(Holding).filter_by(snapshot_id=snap.id).all()
+    updated = 0
+    errors: list[str] = []
+    new_total = Decimal(0)
+
+    for h in holdings:
+        code = mapping.get(h.ticker)
+        if code:
+            try:
+                mf_snap = await amfi.get_scheme_snapshot(code)
+                h.market_price_usd = mf_snap.nav_inr
+                new_val = (h.quantity * mf_snap.nav_inr).quantize(Decimal("0.01"))
+                h.market_value_usd = new_val
+                if h.avg_cost_usd is not None:
+                    h.unrealised_pnl_usd = (new_val - (h.quantity * h.avg_cost_usd)).quantize(Decimal("0.01"))
+                updated += 1
+            except ProviderError as exc:
+                errors.append(f"{h.ticker}:{exc}")
+        if h.market_value_usd is not None:
+            new_total += h.market_value_usd
+
+    if updated > 0:
+        snap.total_value_inr = new_total
+        db.add(
+            AuditLog(
+                actor="system:amfi_reprice",
+                action="reprice_indian_mfs",
+                entity_type="portfolio_snapshots",
+                entity_id=str(snap.id),
+                details={"updated": updated, "total_value_inr": str(new_total)},
+            )
+        )
+        db.commit()
+
+    return {"updated": updated, "total_value_inr": str(new_total), "errors": errors}

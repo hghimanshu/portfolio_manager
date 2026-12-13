@@ -21,6 +21,7 @@ from investment_os.db.models import (
 )
 from investment_os.providers.base import ProviderError
 from investment_os.providers.fx.frankfurter import FrankfurterFxProvider
+from investment_os.providers.macro.fred import FredProvider
 from investment_os.providers.market.finnhub import FinnhubProvider
 
 
@@ -133,11 +134,41 @@ async def sync_phase1_market_data(db: Session, settings: Settings) -> dict[str, 
     except ProviderError as exc:
         errors.append(f"fx:{exc}")
 
+    macro_saved = 0
+    if settings.fred_api_key:
+        fred = FredProvider(settings.fred_api_key)
+        for sid, label in (("DGS10", "US 10Y Treasury Yield"), ("FEDFUNDS", "US Fed Funds Rate")):
+            try:
+                pts = await fred.get_latest_observations(sid, limit=1)
+                if pts:
+                    pt = pts[0]
+                    headline = f"{label}: {pt.value}% (as of {pt.observation_date})"
+                    c_hash = hashlib.sha256(f"FRED|{sid}|{pt.observation_date}|{pt.value}".encode()).hexdigest()
+                    if db.query(NewsEvent.id).filter_by(content_hash=c_hash).first() is None:
+                        db.add(
+                            NewsEvent(
+                                ticker=None,
+                                event_type="macro_indicator",
+                                headline=headline,
+                                summary=f"Official St. Louis Fed ({sid}) observation.",
+                                event_timestamp=pt.fetched_at,
+                                content_hash=c_hash,
+                                epistemic_type=EpistemicType.VERIFIED_FACT,
+                                source_name="FRED",
+                                source_url=pt.source_url,
+                                fetched_at=pt.fetched_at,
+                            )
+                        )
+                        macro_saved += 1
+            except ProviderError as exc:
+                errors.append(f"fred:{sid}:{exc}")
+
     db.commit()
     return {
         "tickers_checked": len(tickers),
         "quotes_saved": quotes_saved,
         "news_saved": news_saved,
+        "macro_saved": macro_saved,
         "fx_saved": fx_saved,
         "errors": errors,
         "synced_on": date.today().isoformat(),

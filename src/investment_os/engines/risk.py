@@ -308,3 +308,116 @@ def evaluate_diversification(db: Session) -> DiversificationReport:
         correlation_notes=notes,
         diversification_verdict=verdict,
     )
+
+
+# --- V2 Statistical Risk: Pairwise Correlation (r), Volatility & Max Drawdown ---
+
+
+class PairCorrelation(BaseModel):
+    ticker_a: str
+    ticker_b: str
+    pearson_r: Decimal
+    overlapping_days: int
+
+
+class StatisticalRiskReport(BaseModel):
+    status: str  # AVAILABLE | INSUFFICIENT_HISTORY
+    annualized_volatility_by_ticker: dict[str, Decimal] = Field(default_factory=dict)
+    max_drawdown_pct_by_ticker: dict[str, Decimal] = Field(default_factory=dict)
+    highest_correlations: list[PairCorrelation] = Field(default_factory=list)
+    note: str
+
+
+def _pearson(xs: list[float], ys: list[float]) -> float | None:
+    n = len(xs)
+    if n < 4:
+        return None
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    num = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    dx = sum((x - mx) ** 2 for x in xs) ** 0.5
+    dy = sum((y - my) ** 2 for y in ys) ** 0.5
+    if dx == 0 or dy == 0:
+        return None
+    return num / (dx * dy)
+
+
+def compute_statistical_risk_metrics(db: Session, min_bars: int = 5) -> StatisticalRiskReport:
+    """Compute deterministic volatility, max drawdown & pairwise Pearson r from stored market_prices."""
+    from investment_os.db.models import MarketPrice
+
+    rows = (
+        db.query(MarketPrice)
+        .order_by(MarketPrice.ticker.asc(), MarketPrice.price_timestamp.asc())
+        .all()
+    )
+    series: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    for r in rows:
+        day_key = r.price_timestamp.date().isoformat()
+        if not series[r.ticker] or series[r.ticker][-1][0] != day_key:
+            series[r.ticker].append((day_key, float(r.close)))
+
+    valid_returns: dict[str, dict[str, float]] = {}
+    vols: dict[str, Decimal] = {}
+    drawdowns: dict[str, Decimal] = {}
+
+    for ticker, pts in series.items():
+        if len(pts) < min_bars:
+            continue
+        rets: dict[str, float] = {}
+        peak = pts[0][1]
+        max_dd = 0.0
+        for i in range(1, len(pts)):
+            d, p = pts[i]
+            prev_p = pts[i - 1][1]
+            if prev_p > 0:
+                rets[d] = (p - prev_p) / prev_p
+            peak = max(peak, p)
+            if peak > 0:
+                max_dd = min(max_dd, (p - peak) / peak)
+
+        if len(rets) >= min_bars - 1:
+            vals = list(rets.values())
+            mean = sum(vals) / len(vals)
+            var = sum((v - mean) ** 2 for v in vals) / max(1, len(vals) - 1)
+            ann_vol = (var**0.5) * (252**0.5) * 100.0
+            vols[ticker] = Decimal(str(round(ann_vol, 2)))
+            drawdowns[ticker] = Decimal(str(round(max_dd * 100.0, 2)))
+            valid_returns[ticker] = rets
+
+    if not valid_returns:
+        return StatisticalRiskReport(
+            status="INSUFFICIENT_HISTORY",
+            note=f"Need at least {min_bars} daily price bars per ticker in market_prices for statistical correlation/volatility.",
+        )
+
+    tickers = sorted(valid_returns.keys())
+    pairs: list[PairCorrelation] = []
+    for i in range(len(tickers)):
+        for j in range(i + 1, len(tickers)):
+            ta, tb = tickers[i], tickers[j]
+            common_days = sorted(set(valid_returns[ta].keys()) & set(valid_returns[tb].keys()))
+            if len(common_days) < min_bars - 1:
+                continue
+            r_val = _pearson(
+                [valid_returns[ta][d] for d in common_days],
+                [valid_returns[tb][d] for d in common_days],
+            )
+            if r_val is not None:
+                pairs.append(
+                    PairCorrelation(
+                        ticker_a=ta,
+                        ticker_b=tb,
+                        pearson_r=Decimal(str(round(r_val, 3))),
+                        overlapping_days=len(common_days),
+                    )
+                )
+
+    pairs.sort(key=lambda p: abs(p.pearson_r), reverse=True)
+    return StatisticalRiskReport(
+        status="AVAILABLE",
+        annualized_volatility_by_ticker=vols,
+        max_drawdown_pct_by_ticker=drawdowns,
+        highest_correlations=pairs[:5],
+        note=f"Computed deterministically from stored daily bars ({len(valid_returns)} tickers).",
+    )

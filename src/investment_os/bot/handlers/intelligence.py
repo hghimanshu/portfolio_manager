@@ -36,7 +36,11 @@ from investment_os.db.models import (
     WatchlistItem,
 )
 from investment_os.engines.portfolio import compute_provisional_xirr, reconcile_latest_snapshot
-from investment_os.engines.risk import evaluate_diversification, evaluate_portfolio_risk
+from investment_os.engines.risk import (
+    compute_statistical_risk_metrics,
+    evaluate_diversification,
+    evaluate_portfolio_risk,
+)
 from investment_os.ingestion.indian_parser import import_indian_holdings
 from investment_os.ingestion.pipeline import ImportPipeline
 from investment_os.providers.base import ProviderError
@@ -249,11 +253,25 @@ def build_intelligence_handlers(session_factory: Callable[[], Session], redis_cl
             for p in prices:
                 if p.ticker not in seen:
                     seen[p.ticker] = p
+            macros = (
+                db.query(NewsEvent)
+                .filter_by(event_type="macro_indicator")
+                .order_by(NewsEvent.fetched_at.desc())
+                .limit(3)
+                .all()
+            )
 
         fx_card = (
             f"💱 <b>USD / INR (Spot):</b> <code>₹{res.payload['usd_inr_spot']}</code> <i>({res.payload['usd_inr_date']})</i>"
             if "usd_inr_spot" in res.payload
             else "💱 <b>USD / INR:</b> <i>Not synced yet</i>"
+        )
+        macro_block = (
+            "\n\n<b>US Macro (FRED):</b>\n<blockquote>"
+            + "\n".join(f"• {_esc(m.headline)}" for m in macros)
+            + "</blockquote>"
+            if macros
+            else ""
         )
         quote_rows = [
             f"• <b>{t:<5}</b> <code>${seen[t].close:>8,.2f}</code>"
@@ -264,7 +282,7 @@ def build_intelligence_handlers(session_factory: Callable[[], Session], redis_cl
             if quote_rows
             else "<blockquote><i>No live quotes cached yet. Tap Sync below.</i></blockquote>"
         )
-        msg = f"🌎 <b>US Market Pulse</b>\n{DIVIDER}\n{fx_card}\n\n<b>Latest Verified Quotes:</b>\n{quotes_block}"
+        msg = f"🌎 <b>US Market Pulse</b>\n{DIVIDER}\n{fx_card}{macro_block}\n\n<b>Latest Verified Quotes:</b>\n{quotes_block}"
         buttons = InlineKeyboardMarkup(
             [[InlineKeyboardButton("🔄 Refresh Live Prices", callback_data="nav:sync_market")]]
         )
@@ -560,6 +578,7 @@ def build_intelligence_handlers(session_factory: Callable[[], Session], redis_cl
     async def diversification_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         with session_factory() as db:
             rep = evaluate_diversification(db)
+            stat = compute_statistical_risk_metrics(db)
         if not rep.snapshot_available:
             await update.effective_message.reply_text(
                 "🧩 <b>Diversification unavailable:</b> No holdings snapshot loaded.",
@@ -573,6 +592,14 @@ def build_intelligence_handlers(session_factory: Callable[[], Session], redis_cl
             for c in rep.clusters
         ]
         note_lines = [f"• {_esc(n)}" for n in rep.correlation_notes[:3]]
+        stat_block = ""
+        if stat.status == "AVAILABLE" and stat.highest_correlations:
+            corr_lines = [
+                f"• <b>{p.ticker_a} ↔ {p.ticker_b}:</b> <code>r = {p.pearson_r:+}</code> ({p.overlapping_days}d)"
+                for p in stat.highest_correlations[:3]
+            ]
+            stat_block = "\n\n📐 <b>Statistical Pairwise Correlation</b>\n<blockquote>" + "\n".join(corr_lines) + "</blockquote>"
+
         msg = (
             f"🧩 <b>Diversification &amp; Correlation</b>\n"
             f"🏷️ <i>{_esc(rep.diversification_verdict)}</i>\n"
@@ -584,6 +611,7 @@ def build_intelligence_handlers(session_factory: Callable[[], Session], redis_cl
             "</blockquote>\n\n"
             "📊 <b>Theme Clusters (Raw → Leveraged)</b>\n"
             + "\n\n".join(cluster_cards)
+            + stat_block
             + "\n\n🔗 <b>Hidden Overlap</b>\n<blockquote>"
             + "\n".join(note_lines)
             + "</blockquote>"

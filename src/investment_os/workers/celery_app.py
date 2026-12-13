@@ -1,0 +1,92 @@
+"""Celery application configuration, Beat schedules, and pause-aware Telegram auto-push tasks."""
+
+import asyncio
+
+from celery import Celery
+from celery.schedules import crontab
+
+from investment_os.bot.notify import send_telegram_to_allowed_users
+from investment_os.core.config import get_settings
+from investment_os.core.pause import PauseController
+from investment_os.db.base import get_session_factory
+
+settings = get_settings()
+
+celery_app = Celery(
+    "investment_os",
+    broker=settings.redis_url,
+    backend=settings.redis_url,
+)
+
+celery_app.conf.update(
+    task_serializer="json",
+    result_serializer="json",
+    accept_content=["json"],
+    timezone="Asia/Kolkata",
+    enable_utc=True,
+    task_acks_late=True,
+    worker_prefetch_multiplier=1,
+    beat_schedule={
+        "scheduled-agent-sweep": {
+            "task": "investment_os.run_agents",
+            "schedule": crontab(hour=7, minute=0, day_of_week="mon-fri"),
+        },
+        "daily-telegram-report": {
+            "task": "investment_os.generate_daily_report",
+            "schedule": crontab(hour=8, minute=30),
+        },
+        "weekly-telegram-report": {
+            "task": "investment_os.generate_weekly_report",
+            "schedule": crontab(hour=10, minute=0, day_of_week="sun"),
+        },
+    },
+)
+
+
+@celery_app.task(name="investment_os.health_ping")
+def health_ping() -> str:
+    """Simple healthcheck task for Celery worker verification."""
+    return "pong"
+
+
+@celery_app.task(name="investment_os.run_agents")
+def run_agents_task() -> dict[str, str]:
+    """Sync live market data and run all 9 specialist agents unless global pause is active."""
+    from investment_os.agents.specialists import run_all_agents
+    from investment_os.providers.sync import sync_phase1_market_data
+
+    cfg = get_settings()
+    with get_session_factory()() as db:
+        if PauseController(db).is_global_paused():
+            return {"status": "skipped_paused"}
+        asyncio.run(sync_phase1_market_data(db, cfg))
+        results = run_all_agents(db, trigger="scheduled")
+        return {k: v.status for k, v in results.items()}
+
+
+@celery_app.task(name="investment_os.generate_daily_report")
+def generate_daily_report_task() -> dict[str, object]:
+    """Build daily report and push directly to allowlisted Telegram users unless paused."""
+    from investment_os.reporting.reports import build_daily_report
+
+    cfg = get_settings()
+    with get_session_factory()() as db:
+        if PauseController(db).is_global_paused():
+            return {"status": "skipped_paused"}
+        report = build_daily_report(db)
+        sent = send_telegram_to_allowed_users(report, cfg, parse_mode="HTML")
+        return {"status": "sent" if sent else "ready", "sent_count": sent}
+
+
+@celery_app.task(name="investment_os.generate_weekly_report")
+def generate_weekly_report_task() -> dict[str, object]:
+    """Build 14-section weekly report and push directly to Telegram unless paused."""
+    from investment_os.reporting.reports import build_weekly_report
+
+    cfg = get_settings()
+    with get_session_factory()() as db:
+        if PauseController(db).is_global_paused():
+            return {"status": "skipped_paused"}
+        report = build_weekly_report(db)
+        sent = send_telegram_to_allowed_users(report, cfg, parse_mode="HTML")
+        return {"status": "sent" if sent else "ready", "sent_count": sent}

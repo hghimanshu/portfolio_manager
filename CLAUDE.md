@@ -1,0 +1,14 @@
+# CLAUDE.md
+
+Read and follow [AGENTS.md](./AGENTS.md) and the project documentation in this repository before making any changes.
+
+Key references:
+- [PROJECT_REQUIREMENTS.md](./PROJECT_REQUIREMENTS.md)
+- [SYSTEM_ARCHITECTURE.md](./SYSTEM_ARCHITECTURE.md)
+- [AGENT_SPECIFICATIONS.md](./AGENT_SPECIFICATIONS.md)
+- [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md)
+- [DATA_SOURCES.md](./DATA_SOURCES.md)
+- [SECURITY.md](./SECURITY.md)
+- [IMPLEMENTATION_ROADMAP.md](./IMPLEMENTATION_ROADMAP.md)
+- [TESTING_PLAN.md](./TESTING_PLAN.md)
+- [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md)

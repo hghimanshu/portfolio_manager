@@ -1,0 +1,223 @@
+"""Concrete HTTP LLM adapters: Gemini (free tier), Anthropic, and OpenAI.
+
+All adapters use httpx directly (no heavy SDK lock-in) and support injectable
+httpx transports for offline contract testing.
+"""
+
+from __future__ import annotations
+
+import httpx
+
+from investment_os.core.config import Settings
+from investment_os.providers.base import MissingApiKeyError, ProviderError, RateLimitError
+from investment_os.providers.llm.base import LLMClient, LLMResponse, ModelTier, NullLLMClient
+
+
+class GeminiLLMClient:
+    """Google Gemini API client (recommended free-tier cloud option)."""
+
+    provider_name = "gemini"
+    BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+
+    def __init__(
+        self,
+        api_key: str,
+        primary_model: str = "gemini-3-flash-preview",
+        fast_model: str = "gemini-3-flash-preview",
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self._api_key = api_key
+        self._models = {
+            "cloud_primary": primary_model,
+            "cloud_fast": fast_model,
+            "local_optional": fast_model,
+        }
+        self._transport = transport
+
+    def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        tier: ModelTier = "cloud_primary",
+    ) -> LLMResponse:
+        if not self._api_key:
+            raise MissingApiKeyError("GEMINI_API_KEY is not configured.")
+        model = self._models[tier]
+        url = f"{self.BASE_URL}/{model}:generateContent"
+        body = {
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+        }
+        with httpx.Client(transport=self._transport, timeout=30.0) as client:
+            resp = client.post(url, params={"key": self._api_key}, json=body)
+        if resp.status_code == 429:
+            raise RateLimitError("Gemini API rate limit exceeded (HTTP 429).")
+        if resp.status_code >= 400:
+            raise ProviderError(f"Gemini error {resp.status_code}: {resp.text[:200]}")
+
+        data = resp.json()
+        candidates = data.get("candidates") or []
+        text = ""
+        if candidates:
+            parts = candidates[0].get("content", {}).get("parts", [])
+            text = "".join(p.get("text", "") for p in parts).strip()
+        usage = data.get("usageMetadata", {})
+        tokens = int(usage.get("totalTokenCount", 0) or 0)
+        return LLMResponse(
+            text=text,
+            provider=self.provider_name,
+            model=model,
+            tokens_used=tokens,
+            available=True,
+        )
+
+
+class AnthropicLLMClient:
+    """Anthropic Claude Messages API client (ready for future paid-key use)."""
+
+    provider_name = "anthropic"
+    API_URL = "https://api.anthropic.com/v1/messages"
+
+    def __init__(
+        self,
+        api_key: str,
+        primary_model: str = "claude-sonnet-4-5",
+        fast_model: str = "claude-haiku-4-5",
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self._api_key = api_key
+        self._models = {
+            "cloud_primary": primary_model,
+            "cloud_fast": fast_model,
+            "local_optional": fast_model,
+        }
+        self._transport = transport
+
+    def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        tier: ModelTier = "cloud_primary",
+    ) -> LLMResponse:
+        if not self._api_key:
+            raise MissingApiKeyError("ANTHROPIC_API_KEY is not configured.")
+        model = self._models[tier]
+        headers = {
+            "x-api-key": self._api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        body = {
+            "model": model,
+            "max_tokens": 1024,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": user_prompt}],
+        }
+        with httpx.Client(transport=self._transport, timeout=30.0) as client:
+            resp = client.post(self.API_URL, headers=headers, json=body)
+        if resp.status_code == 429:
+            raise RateLimitError("Anthropic API rate limit exceeded (HTTP 429).")
+        if resp.status_code >= 400:
+            raise ProviderError(f"Anthropic error {resp.status_code}: {resp.text[:200]}")
+
+        data = resp.json()
+        blocks = data.get("content", [])
+        text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
+        usage = data.get("usage", {})
+        tokens = int(usage.get("input_tokens", 0) or 0) + int(usage.get("output_tokens", 0) or 0)
+        return LLMResponse(
+            text=text,
+            provider=self.provider_name,
+            model=model,
+            tokens_used=tokens,
+            available=True,
+        )
+
+
+class OpenAILLMClient:
+    """OpenAI Chat Completions API client (ready for future paid-key use)."""
+
+    provider_name = "openai"
+    API_URL = "https://api.openai.com/v1/chat/completions"
+
+    def __init__(
+        self,
+        api_key: str,
+        primary_model: str = "gpt-4o",
+        fast_model: str = "gpt-4o-mini",
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self._api_key = api_key
+        self._models = {
+            "cloud_primary": primary_model,
+            "cloud_fast": fast_model,
+            "local_optional": fast_model,
+        }
+        self._transport = transport
+
+    def generate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        tier: ModelTier = "cloud_primary",
+    ) -> LLMResponse:
+        if not self._api_key:
+            raise MissingApiKeyError("OPENAI_API_KEY is not configured.")
+        model = self._models[tier]
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+        body = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        with httpx.Client(transport=self._transport, timeout=30.0) as client:
+            resp = client.post(self.API_URL, headers=headers, json=body)
+        if resp.status_code == 429:
+            raise RateLimitError("OpenAI API rate limit exceeded (HTTP 429).")
+        if resp.status_code >= 400:
+            raise ProviderError(f"OpenAI error {resp.status_code}: {resp.text[:200]}")
+
+        data = resp.json()
+        choices = data.get("choices") or []
+        text = choices[0].get("message", {}).get("content", "").strip() if choices else ""
+        usage = data.get("usage", {})
+        tokens = int(usage.get("total_tokens", 0) or 0)
+        return LLMResponse(
+            text=text,
+            provider=self.provider_name,
+            model=model,
+            tokens_used=tokens,
+            available=True,
+        )
+
+
+def build_llm_client(settings: Settings) -> LLMClient:
+    """Select the configured LLM provider adapter, falling back to NullLLMClient."""
+    pref = settings.llm_primary_provider.strip().lower()
+    if pref == "gemini" and settings.gemini_api_key:
+        return GeminiLLMClient(
+            settings.gemini_api_key,
+            primary_model=settings.gemini_primary_model,
+            fast_model=settings.gemini_fast_model,
+        )
+    if pref == "anthropic" and settings.anthropic_api_key:
+        return AnthropicLLMClient(settings.anthropic_api_key)
+    if pref == "openai" and settings.openai_api_key:
+        return OpenAILLMClient(settings.openai_api_key)
+    # Fallback to whichever cloud key IS present
+    if settings.gemini_api_key:
+        return GeminiLLMClient(
+            settings.gemini_api_key,
+            primary_model=settings.gemini_primary_model,
+            fast_model=settings.gemini_fast_model,
+        )
+    if settings.anthropic_api_key:
+        return AnthropicLLMClient(settings.anthropic_api_key)
+    if settings.openai_api_key:
+        return OpenAILLMClient(settings.openai_api_key)
+    return NullLLMClient()

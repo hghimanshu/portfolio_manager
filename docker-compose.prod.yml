@@ -1,0 +1,46 @@
+# Production override for 24/7 Cloud VPS deployment (e.g. Hetzner CX22: 2 vCPU, 4 GB RAM).
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up --build -d
+#
+# Local development continues using plain `docker compose up -d` untouched.
+
+x-logging: &prod-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  postgres:
+    logging: *prod-logging
+    mem_limit: 768m
+
+  redis:
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    logging: *prod-logging
+    mem_limit: 320m
+
+  api:
+    logging: *prod-logging
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  bot:
+    logging: *prod-logging
+    mem_limit: 512m
+
+  worker:
+    command: celery -A investment_os.workers.celery_app worker --loglevel=info --concurrency=2
+    logging: *prod-logging
+    mem_limit: 768m
+
+  beat:
+    command: celery -A investment_os.workers.celery_app beat --loglevel=info --schedule=/app/data/celerybeat-schedule
+    volumes:
+      - ./data:/app/data
+    logging: *prod-logging
+    mem_limit: 256m

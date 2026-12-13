@@ -1,0 +1,32 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Data, Imports & Runtime State (keep raw financial files & dumps out of Git)
+data/imports/*
+!data/imports/.gitkeep
+data/backups/
+data/celerybeat-schedule*
+celerybeat-schedule*
+*.dump
+*.age
+*.key
+*.egg-info/
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/

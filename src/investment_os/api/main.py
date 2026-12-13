@@ -1,10 +1,12 @@
 """FastAPI service: healthchecks and internal system status."""
 
+import html
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
 import redis
 from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi.responses import HTMLResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -14,7 +16,15 @@ from investment_os.core.config import Settings, get_settings
 from investment_os.core.logging import configure_logging
 from investment_os.core.pause import PauseController
 from investment_os.db.base import get_db
-from investment_os.db.models import SecurityMaster
+from investment_os.db.models import Holding, PortfolioSnapshot, SecurityMaster, UserFeedback
+from investment_os.engines.analytics import evaluate_goal_trajectory, evaluate_us_estate_tax
+from investment_os.engines.multi_asset import evaluate_multi_asset_allocation
+from investment_os.engines.portfolio import compute_provisional_xirr
+from investment_os.engines.risk import (
+    compute_statistical_risk_metrics,
+    evaluate_diversification,
+    evaluate_portfolio_risk,
+)
 
 settings = get_settings()
 configure_logging(settings.log_level)
@@ -90,3 +100,113 @@ def system_status(
         "phase_1_universe": sorted(in_scope),
         "trading_enabled": False,
     }
+
+
+@app.get("/api/dashboard/summary", dependencies=[Depends(_check_admin_token)])
+def dashboard_summary(db: Annotated[Session, Depends(get_db)]) -> dict[str, Any]:
+    """Read-only JSON summary for the Investment OS private web dashboard."""
+    ma = evaluate_multi_asset_allocation(db)
+    risk = evaluate_portfolio_risk(db)
+    div = evaluate_diversification(db)
+    stat = compute_statistical_risk_metrics(db)
+    xirr = compute_provisional_xirr(db)
+    goal = evaluate_goal_trajectory(db)
+    estate = evaluate_us_estate_tax(db)
+    journals = (
+        db.query(UserFeedback)
+        .filter_by(feedback_type="decision_journal")
+        .order_by(UserFeedback.created_at.desc())
+        .limit(10)
+        .all()
+    )
+    return {
+        "trading_enabled": False,
+        "multi_asset": ma.model_dump(mode="json"),
+        "provisional_xirr": xirr.model_dump(mode="json"),
+        "risk": risk.model_dump(mode="json"),
+        "diversification": div.model_dump(mode="json"),
+        "statistical_risk": stat.model_dump(mode="json"),
+        "goal": goal.model_dump(mode="json"),
+        "us_estate_tax": estate.model_dump(mode="json"),
+        "decision_journal": [
+            {"note": j.user_note, "created_at": j.created_at.isoformat()} for j in journals
+        ],
+    }
+
+
+@app.get("/dashboard", response_class=HTMLResponse)
+def read_only_dashboard(db: Annotated[Session, Depends(get_db)]) -> HTMLResponse:
+    """Private read-only dark-mode web dashboard (bound to 127.0.0.1 / Tailscale only)."""
+    ma = evaluate_multi_asset_allocation(db)
+    risk = evaluate_portfolio_risk(db)
+    div = evaluate_diversification(db)
+    xirr = compute_provisional_xirr(db)
+    goal = evaluate_goal_trajectory(db)
+    estate = evaluate_us_estate_tax(db)
+
+    latest_snaps = (
+        db.query(PortfolioSnapshot)
+        .order_by(PortfolioSnapshot.snapshot_date.desc(), PortfolioSnapshot.created_at.desc())
+        .all()
+    )
+    seen_src: set[str] = set()
+    holdings_rows_html: list[str] = []
+    secs = {s.ticker: s for s in db.query(SecurityMaster).all()}
+    for snap in latest_snaps:
+        if snap.source in seen_src:
+            continue
+        seen_src.add(snap.source)
+        for h in db.query(Holding).filter_by(snapshot_id=snap.id).order_by(Holding.market_value_usd.desc()).all():
+            sec = secs.get(h.ticker)
+            cur = "₹" if (sec and sec.currency == "INR") else "$"
+            pnl_val = h.unrealised_pnl_usd or 0
+            pnl_cls = "pos" if pnl_val >= 0 else "neg"
+            holdings_rows_html.append(
+                f"<tr><td><b>{html.escape(h.ticker)}</b></td>"
+                f"<td>{html.escape(sec.asset_class.value if sec else 'other')}</td>"
+                f"<td>{h.quantity:.4f}</td>"
+                f"<td>{cur}{h.market_value_usd:,.2f}</td>"
+                f"<td class='{pnl_cls}'>{cur}{pnl_val:+,.2f}</td></tr>"
+            )
+
+    bucket_bars = "".join(
+        f"<div class='bar-row'><span>{html.escape(b.label)} ({b.weight_pct}%)</span>"
+        f"<div class='track'><div class='fill' style='width:{min(100, float(b.weight_pct))}%'></div></div>"
+        f"<span>₹{b.value_inr:,}</span></div>"
+        for b in ma.buckets
+    )
+    warnings_html = "".join(
+        f"<li><b>[{html.escape(w.severity)}]</b> {html.escape(w.message)}</li>"
+        for w in risk.warnings
+    ) or "<li>No active risk warnings.</li>"
+
+    page = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Investment OS — Read-Only Dashboard</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; background:#0d1117; color:#e6edf3; margin:0; padding:24px; }}
+  .wrap {{ max-width:1040px; margin:0 auto; }}
+  .grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; margin:18px 0; }}
+  .card {{ background:#161b22; border:1px solid #30363d; border-radius:12px; padding:16px; }}
+  .k {{ font-size:12px; color:#8b949e; text-transform:uppercase; letter-spacing:.05em; }}
+  .v {{ font-size:24px; font-weight:700; margin-top:6px; }}
+  .bar-row {{ display:grid; grid-template-columns:240px 1fr 110px; gap:10px; align-items:center; margin:8px 0; font-size:14px; }}
+  .track {{ background:#21262d; height:10px; border-radius:6px; overflow:hidden; }}
+  .fill {{ background:#58a6ff; height:100%; }}
+  table {{ width:100%; border-collapse:collapse; font-size:14px; }}
+  th,td {{ text-align:left; padding:10px 8px; border-bottom:1px solid #21262d; }}
+  .pos {{ color:#3fb950; }} .neg {{ color:#f85149; }}
+  .badge {{ display:inline-block; background:#1f6feb33; color:#58a6ff; padding:3px 10px; border-radius:99px; font-size:12px; }}
+</style></head><body><div class="wrap">
+  <h1>Investment OS <span class="badge">Read-Only · Zero Trading Permissions</span></h1>
+  <div class="grid">
+    <div class="card"><div class="k">Tracked Net Worth (INR)</div><div class="v">₹{ma.total_net_worth_inr:,}</div><div>USD {ma.usd_exposure_pct}% · INR {ma.inr_exposure_pct}%</div></div>
+    <div class="card"><div class="k">Provisional US XIRR</div><div class="v">{f"{xirr.xirr_pct:+.2f}% p.a." if xirr.xirr_pct is not None else "UNAVAILABLE"}</div><div>Trade-only ex-dividends</div></div>
+    <div class="card"><div class="k">Diversification (Effective N)</div><div class="v">{div.effective_positions_n} / {div.positions_count}</div><div>Leverage {div.total_leverage_multiplier}x · HHI {div.hhi_index}</div></div>
+    <div class="card"><div class="k">US Estate Tax ($60k Limit)</div><div class="v">{estate.used_pct}% used</div><div>${estate.headroom_usd:,.0f} headroom · Goal {goal.target_year}</div></div>
+  </div>
+  <div class="card" style="margin-bottom:16px"><h3>Multi-Asset Allocation</h3>{bucket_bars or "<p>No holdings loaded.</p>"}</div>
+  <div class="card" style="margin-bottom:16px"><h3>Risk Radar</h3><ul>{warnings_html}</ul></div>
+  <div class="card"><h3>All Tracked Holdings</h3><table><thead><tr><th>Ticker</th><th>Class</th><th>Qty</th><th>Market Value</th><th>Unrealised P&amp;L</th></tr></thead><tbody>{"".join(holdings_rows_html) or "<tr><td colspan='5'>No holdings yet.</td></tr>"}</tbody></table></div>
+</div></body></html>"""
+    return HTMLResponse(content=page)

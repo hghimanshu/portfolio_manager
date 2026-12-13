@@ -100,6 +100,8 @@ async def test_pro_tools_telegram_handlers(db_session_factory, tmp_path):
         "set_profile",
         "daily",
         "weekly",
+        "journal",
+        "reprice_mf",
     }
 
     for cmd, text in [

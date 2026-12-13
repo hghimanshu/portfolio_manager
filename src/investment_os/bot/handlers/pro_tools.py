@@ -19,6 +19,7 @@ from investment_os.db.models import (
     InvestorProfile,
     MarketPrice,
     PortfolioSnapshot,
+    UserFeedback,
     WatchlistItem,
 )
 from investment_os.engines.analytics import (
@@ -28,6 +29,7 @@ from investment_os.engines.analytics import (
     scan_tax_loss_harvesting,
     simulate_trade,
 )
+from investment_os.providers.india.amfi import reprice_indian_mfs_from_amfi
 from investment_os.reporting.reports import build_daily_report, build_weekly_report
 
 _ALLOWED_PROFILE_KEYS = {
@@ -301,6 +303,62 @@ def build_pro_tools_handlers(session_factory: Callable[[], Session]):
             msg, parse_mode=ParseMode.HTML, disable_web_page_preview=True
         )
 
+    async def journal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        parts = (update.effective_message.text or "").split(maxsplit=2)
+        if len(parts) < 3:
+            with session_factory() as db:
+                recent = (
+                    db.query(UserFeedback)
+                    .filter_by(feedback_type="decision_journal")
+                    .order_by(UserFeedback.created_at.desc())
+                    .limit(5)
+                    .all()
+                )
+            lines = [f"• {esc(r.user_note)}" for r in recent]
+            await update.effective_message.reply_text(
+                f"📓 <b>Decision Journal</b>\n"
+                "<i>Logs why you bought/sold a stock so Agent 7 can score discipline vs FOMO.</i>\n"
+                f"{DIVIDER}\n"
+                "<blockquote>" + ("\n".join(lines) or "No entries yet.") + "</blockquote>\n"
+                "Add one: <code>/journal NVDA Adding on pullback for AI data center moat</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        ticker = parts[1].strip().upper()
+        note = parts[2].strip()
+        with session_factory() as db:
+            db.add(
+                UserFeedback(
+                    feedback_type="decision_journal",
+                    user_note=f"[{ticker}] {note}",
+                    actual_action_taken={"ticker": ticker, "note": note},
+                )
+            )
+            db.commit()
+        await update.effective_message.reply_text(
+            f"✅ Logged in Decision Journal for <b>{esc(ticker)}</b>:\n<blockquote>{esc(note)}</blockquote>",
+            parse_mode=ParseMode.HTML,
+        )
+
+    async def reprice_mf_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await update.effective_message.reply_text(
+            "🔄 <i>Fetching latest official AMFI NAVs to reprice your Indian Mutual Funds...</i>",
+            parse_mode=ParseMode.HTML,
+        )
+        with session_factory() as db:
+            res = await reprice_indian_mfs_from_amfi(db)
+        msg = (
+            f"🇮🇳 <b>Indian Mutual Fund AMFI Reprice</b>\n"
+            "<i>Updates your Indian MF values automatically from official daily AMFI NAVs.</i>\n"
+            f"{DIVIDER}\n"
+            "<blockquote>"
+            f"• Funds repriced: <code>{res['updated']}</code>\n"
+            f"• Updated MF Total: <code>₹{res['total_value_inr']}</code>"
+            "</blockquote>"
+        )
+        await update.effective_message.reply_text(msg, parse_mode=ParseMode.HTML)
+
     return {
         "goal": goal_cmd,
         "simulate": simulate_cmd,
@@ -311,4 +369,6 @@ def build_pro_tools_handlers(session_factory: Callable[[], Session]):
         "set_profile": set_profile_cmd,
         "daily": daily_cmd,
         "weekly": weekly_cmd,
+        "journal": journal_cmd,
+        "reprice_mf": reprice_mf_cmd,
     }

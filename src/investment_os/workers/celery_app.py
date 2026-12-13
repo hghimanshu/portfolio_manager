@@ -39,6 +39,14 @@ celery_app.conf.update(
             "task": "investment_os.generate_weekly_report",
             "schedule": crontab(hour=10, minute=0, day_of_week="sun"),
         },
+        "intraday-alert-dispatch": {
+            "task": "investment_os.dispatch_alerts",
+            "schedule": crontab(minute=0, hour="*/4"),
+        },
+        "daily-amfi-mf-reprice": {
+            "task": "investment_os.reprice_indian_mfs",
+            "schedule": crontab(hour=22, minute=30, day_of_week="mon-fri"),
+        },
     },
 )
 
@@ -90,3 +98,31 @@ def generate_weekly_report_task() -> dict[str, object]:
         report = build_weekly_report(db)
         sent = send_telegram_to_allowed_users(report, cfg, parse_mode="HTML")
         return {"status": "sent" if sent else "ready", "sent_count": sent}
+
+
+@celery_app.task(name="investment_os.dispatch_alerts")
+def dispatch_alerts_task() -> dict[str, object]:
+    """Dispatch pending high-signal deduplicated alerts every 4 hours unless paused."""
+    from investment_os.reporting.reports import dispatch_pending_alerts
+
+    cfg = get_settings()
+
+    async def _send(text: str) -> None:
+        send_telegram_to_allowed_users(text, cfg, parse_mode="HTML")
+
+    with get_session_factory()() as db:
+        if PauseController(db).is_global_paused():
+            return {"status": "skipped_paused", "sent": 0}
+        sent = asyncio.run(dispatch_pending_alerts(db, _send))
+        return {"status": "ok", "sent": sent}
+
+
+@celery_app.task(name="investment_os.reprice_indian_mfs")
+def reprice_indian_mfs_task() -> dict[str, object]:
+    """Reprice held Indian Mutual Funds daily from official AMFI NAVs unless paused."""
+    from investment_os.providers.india.amfi import reprice_indian_mfs_from_amfi
+
+    with get_session_factory()() as db:
+        if PauseController(db).is_global_paused():
+            return {"status": "skipped_paused"}
+        return asyncio.run(reprice_indian_mfs_from_amfi(db))

@@ -92,6 +92,8 @@ def build_core_handlers(session_factory: Callable[[], Session], redis_client=Non
             "• /ask <code>question</code> — Ask Gemini anything about your portfolio</blockquote>\n"
             "<blockquote><b>⚙️ Data Cleanup &amp; Controls</b>\n"
             "• /confirm_splits — 1-tap confirm NVDA/GSAT/TQQQ/USD splits\n"
+            "• /journal <code>TICKER note</code> — Log trade thesis for Agent 7 scoring\n"
+            "• /reprice_mf — Auto-update Indian MF values from live AMFI NAVs\n"
             "• /set_profile — Update LRS, losses, or monthly SIP in Telegram\n"
             "• /data_status · /agent_status · /alerts\n"
             "• /pause_all · /resume_all — Pause or resume auto-reports</blockquote>"

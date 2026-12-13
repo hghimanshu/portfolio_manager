@@ -1,5 +1,14 @@
 # Changelog — Investment OS
 
+## [1.1.0] — 2026-12-13 (V2 Feature Branch: Quant, AMFI Repricing, Journal & Dashboard)
+### Added
+- Statistical risk engine (`compute_statistical_risk_metrics`): annualized volatility, max drawdown, and pairwise Pearson correlation (`r`) surfaced in `/diversification`.
+- FRED macro indicators (`DGS10` 10Y Treasury, `FEDFUNDS`) synced into `/market` + 4-hour Celery Beat intraday alert dispatch (`investment_os.dispatch_alerts`).
+- Live Indian Mutual Fund auto-repricing via official AMFI NAVs (`reprice_indian_mfs_from_amfi`, `/reprice_mf`, and daily 22:30 IST Beat schedule).
+- Decision Journal (`/journal <TICKER> <note>`) integrated into Agent 7 (`BehaviourAnalystAgent`).
+- Private Read-Only Web Dashboard (`GET /dashboard` & `GET /api/dashboard/summary`, zero trading capability).
+- Added `TODO.md` tracking remaining deferred items (CA Tax Filing Pack: SBI TTBR, Dividend Importer, Schedule FA Export).
+
 ## [1.0.0] — 2026-12-13 (Phase 8 Cloud Deployment Kit Ready)
 ### Added
 - Production Docker Compose override (`docker-compose.prod.yml`) with log rotation, 4 GB VPS memory limits, Redis AOF persistence, persistent Beat schedule, and API healthcheck.

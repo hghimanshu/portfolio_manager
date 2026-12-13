@@ -26,6 +26,7 @@ from investment_os.core.config import get_settings
 from investment_os.db.models import (
     Alert,
     AssetClass,
+    DataImport,
     EpistemicType,
     FxRate,
     Holding,
@@ -49,6 +50,7 @@ from investment_os.engines.risk import (
 )
 from investment_os.ingestion.indian_parser import import_indian_holdings
 from investment_os.ingestion.pipeline import ImportPipeline
+from investment_os.ingestion.tax_report_parser import import_indmoney_tax_report
 from investment_os.providers.base import ProviderError
 from investment_os.providers.llm.clients import build_llm_client
 from investment_os.providers.market.finnhub import FinnhubProvider
@@ -635,7 +637,25 @@ def build_intelligence_handlers(
     async def tax_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         with session_factory() as db:
             res = IndiaUsTaxStrategistAgent(db, redis_client=redis_client).run(trigger="user_command")
+            latest_tax_imp = (
+                db.query(DataImport)
+                .filter_by(file_type="indmoney_tax_report")
+                .order_by(DataImport.imported_at.desc())
+                .first()
+            )
         gaps = "\n".join(f"☐ {_esc(g)}" for g in res.data_gaps) or "✅ All core fields confirmed"
+        imported_block = ""
+        if latest_tax_imp and latest_tax_imp.reconciliation_summary:
+            tr = latest_tax_imp.reconciliation_summary
+            imported_block = (
+                f"\n\n📄 <b>Imported Tax Report ({_esc(tr.get('tax_year', 'FY'))}):</b>\n"
+                "<blockquote>"
+                f"• <b>US Dividends:</b> <code>${tr.get('dividend_total_usd', '0')}</code> (<code>₹{tr.get('dividend_total_inr', '0')}</code>)\n"
+                f"• <b>US Tax Withheld (Form 67 FTC):</b> <code>${tr.get('us_tax_withheld_usd', '0')}</code> (<code>₹{tr.get('us_tax_withheld_inr', '0')}</code>)\n"
+                f"• <b>Realised Cap Gains:</b> ST <code>₹{tr.get('capital_gain_st_inr', '0')}</code> | LT <code>₹{tr.get('capital_gain_lt_inr', '0')}</code>\n"
+                f"• <b>Schedule FA:</b> <code>{len(tr.get('fa_a2_accounts', []))}</code> custodial acct (A2) | <code>{tr.get('fa_a3_lot_count', 0)}</code> equity lots (A3)"
+                "</blockquote>"
+            )
         msg = (
             f"🧾 <b>India–US Tax Radar ({_esc(res.payload.get('financial_year'))})</b>\n"
             f"{DIVIDER}\n"
@@ -644,7 +664,8 @@ def build_intelligence_handlers(
             f"• <b>Versioned Rules:</b> <code>{len(res.payload.get('rule_sources', []))}</code> loaded\n"
             f"• <b>FX Basis:</b> SBI TTBR (Rule 115)\n"
             f"• <b>CA Review:</b> {'Recommended ✅' if res.payload.get('ca_review_recommended') else 'Optional'}"
-            "</blockquote>\n\n"
+            "</blockquote>"
+            f"{imported_block}\n\n"
             f"<b>Action Checklist:</b>\n<blockquote>{gaps}</blockquote>"
         )
         buttons = InlineKeyboardMarkup(
@@ -862,6 +883,12 @@ def build_intelligence_handlers(
             in_holdings = (
                 db.query(Holding).filter_by(snapshot_id=latest_in.id).all() if latest_in else []
             )
+            latest_tax_imp = (
+                db.query(DataImport)
+                .filter_by(file_type="indmoney_tax_report")
+                .order_by(DataImport.imported_at.desc())
+                .first()
+            )
 
         us_str = ", ".join(
             f"{h.ticker} (${h.market_value_usd}, PnL ${h.unrealised_pnl_usd})"
@@ -879,6 +906,17 @@ def build_intelligence_handlers(
             p.field_key for p in profile_rows if p.field_value.get("value") is None and "target_inr" not in p.field_value
         ]
         journal_str = "; ".join(j.user_note for j in journals) or "None"
+        tax_report_str = "None uploaded yet."
+        if latest_tax_imp and latest_tax_imp.reconciliation_summary:
+            tr = latest_tax_imp.reconciliation_summary
+            tax_report_str = (
+                f"Tax Year {tr.get('tax_year')}: Dividends ${tr.get('dividend_total_usd')} (₹{tr.get('dividend_total_inr')}) "
+                f"across {tr.get('dividend_row_count')} payouts; US Tax Withheld ${tr.get('us_tax_withheld_usd')} "
+                f"(₹{tr.get('us_tax_withheld_inr')}, Form 67 rate {tr.get('form_67_effective_rate')}); "
+                f"Realised Cap Gains ST ₹{tr.get('capital_gain_st_inr')} / LT ₹{tr.get('capital_gain_lt_inr')}; "
+                f"Quarterly Dividends INR={tr.get('quarterly_dividends_inr')}; "
+                f"Schedule FA A2={tr.get('fa_a2_accounts')}, A3={tr.get('fa_a3_lot_count')} lots."
+            )
 
         grounding = (
             f"Multi-Asset Net Worth: ₹{ma.total_net_worth_inr:,} (USD {ma.usd_exposure_pct}% / INR {ma.inr_exposure_pct}%, FX ₹{ma.usd_inr_rate}/$).\n"
@@ -888,6 +926,7 @@ def build_intelligence_handlers(
             f"Risk & Diversification: Effective N={div.effective_positions_n}, Leverage={div.total_leverage_multiplier}x, "
             f"Warnings={[w.message for w in risk.warnings]}.\n"
             f"Harvestable Losses: -${harvest.total_harvestable_loss_usd} (-₹{harvest.total_harvestable_loss_inr}) across {[c.ticker for c in harvest.candidates]}.\n"
+            f"Imported INDmoney US Tax Report: {tax_report_str}\n"
             f"FY2026-27 Tax Rules: {tax_str}.\n"
             f"Missing Profile Fields: {missing_profile}.\n"
             f"Decision Journal: {journal_str}."
@@ -1003,18 +1042,59 @@ def build_document_upload_handler(
                         [[InlineKeyboardButton("📊 View Updated Portfolio", callback_data="nav:portfolio")]]
                     )
                 except ValueError:
-                    in_res = import_indian_holdings(db, local_path, actor=f"user:{update.effective_user.id}")
-                    msg = (
-                        f"🇮🇳 <b>Indian Holdings Import Complete</b>\n{DIVIDER}\n"
-                        "<blockquote>"
-                        f"• File: <code>{_esc(fname)}</code>\n"
-                        f"• Status: <code>{in_res['status']}</code>  |  Positions: <code>{in_res['positions']}</code>\n"
-                        f"• Total Value: <code>₹{in_res['total_value_inr']}</code>"
-                        "</blockquote>"
-                    )
-                    buttons = InlineKeyboardMarkup(
-                        [[InlineKeyboardButton("🌐 View Multi-Asset Net Worth", callback_data="nav:assets")]]
-                    )
+                    try:
+                        tax_res = import_indmoney_tax_report(
+                            db,
+                            local_path,
+                            archive_dir=archive_dir,
+                            actor=f"user:{update.effective_user.id}",
+                        )
+                        disc_line = (
+                            f"\n⚠️ <b>Discrepancies:</b> {_esc('; '.join(tax_res.discrepancies))}"
+                            if tax_res.discrepancies
+                            else ""
+                        )
+                        msg = (
+                            f"🧾 <b>INDmoney US Tax Report Imported ({_esc(tax_res.tax_year)})</b>\n{DIVIDER}\n"
+                            "<blockquote>"
+                            f"• File: <code>{_esc(tax_res.filename)}</code>  |  Status: <code>{tax_res.status}</code>\n"
+                            f"• Dividends: <code>{tax_res.dividends_inserted}</code> new (<code>{tax_res.dividends_skipped_duplicate}</code> dupes)  |  SBI TTBR: <code>{tax_res.sbi_ttbr_rates_inserted}</code> rates\n"
+                            f"• Total Dividend Income: <code>${tax_res.dividend_total_usd:,.2f}</code> (<code>₹{tax_res.dividend_total_inr:,.2f}</code>)\n"
+                            f"• US Tax Withheld (Form 67 FTC): <code>${tax_res.us_tax_withheld_usd:,.2f}</code> (<code>₹{tax_res.us_tax_withheld_inr:,.2f}</code>)\n"
+                            f"• Realised Cap Gains: ST <code>₹{tax_res.capital_gain_st_inr:,.2f}</code>  |  LT <code>₹{tax_res.capital_gain_lt_inr:,.2f}</code>\n"
+                            f"• Schedule FA: <code>{tax_res.fa_a2_count}</code> custodial (A2)  |  <code>{tax_res.fa_a3_lot_count}</code> equity lots (A3)"
+                            f"{disc_line}"
+                            "</blockquote>\n"
+                            "<i>PAN &amp; raw account numbers are never stored. You can now ask me anything about your FY tax filing!</i>"
+                        )
+                        buttons = InlineKeyboardMarkup(
+                            [[InlineKeyboardButton("🧾 View Tax Radar", callback_data="nav:tax")]]
+                        )
+                    except ValueError:
+                        try:
+                            in_res = import_indian_holdings(db, local_path, actor=f"user:{update.effective_user.id}")
+                            msg = (
+                                f"🇮🇳 <b>Indian Holdings Import Complete</b>\n{DIVIDER}\n"
+                                "<blockquote>"
+                                f"• File: <code>{_esc(fname)}</code>\n"
+                                f"• Status: <code>{in_res['status']}</code>  |  Positions: <code>{in_res['positions']}</code>\n"
+                                f"• Total Value: <code>₹{in_res['total_value_inr']}</code>"
+                                "</blockquote>"
+                            )
+                            buttons = InlineKeyboardMarkup(
+                                [[InlineKeyboardButton("🌐 View Multi-Asset Net Worth", callback_data="nav:assets")]]
+                            )
+                        except ValueError:
+                            msg = (
+                                f"⚠️ <b>Unrecognized Spreadsheet Format</b>\n{DIVIDER}\n"
+                                f"<blockquote>Could not detect headers in <code>{_esc(fname)}</code>.\n\n"
+                                "<b>Supported .xlsx / .csv uploads:</b>\n"
+                                "• INDmoney US Trades Report\n"
+                                "• INDmoney US Holdings Report\n"
+                                "• INDmoney US Stocks Tax Report (Summary / FSI / TR / FA / Form 67)\n"
+                                "• Indian Equities / Mutual Funds Holdings export</blockquote>"
+                            )
+                            buttons = None
 
         await update.effective_message.reply_text(msg, parse_mode=ParseMode.HTML, reply_markup=buttons)
 

@@ -1069,48 +1069,71 @@ def build_intelligence_handlers(
                 .first()
             )
 
-        us_str = ", ".join(
-            f"{h.ticker} (${h.market_value_usd}, PnL ${h.unrealised_pnl_usd})"
-            for h in us_holdings
+        q_ctx = f"{question} {quoted_reply}".lower()
+        held_tickers_low = {h.ticker.lower() for h in us_holdings}
+        wants_tax = any(
+            k in q_ctx
+            for k in ("tax", "itr", "form 67", "schedule fa", "fsi", "lrs", "tcs", "dividend", "harvest", "ca ", "capital gain", "fy20", "estate")
         )
-        in_str = ", ".join(
-            f"{h.ticker} (₹{h.market_value_usd}, PnL ₹{h.unrealised_pnl_usd})"
-            for h in in_holdings
+        wants_portfolio = (
+            wants_tax
+            or any(
+                k in q_ctx
+                for k in ("my ", "portfolio", "holding", "risk", "diversif", "leverag", "pnl", "return", "xirr", "trim", "sell", "rebalanc", "mutual fund", "mf", "sip", "goal", "net worth")
+            )
+            or any(t in q_ctx for t in held_tickers_low)
         )
-        tax_str = "; ".join(f"{r.rule_name} ({r.jurisdiction})" for r in tax_rules)
-        missing_profile = ", ".join(
-            p.field_key.replace("_", " ")
-            for p in profile_rows
-            if p.field_value.get("value") is None and "target_inr" not in p.field_value
-        ) or "None"
-        journal_str = "; ".join(j.user_note for j in journals) or "None"
-        warnings_str = "; ".join(w.message for w in risk.warnings) or "None"
-        harvest_tickers = ", ".join(c.ticker for c in harvest.candidates) or "None"
+        wants_journal = any(k in q_ctx for k in ("journal", "habit", "behavio", "mistake", "fomo", "past decision"))
 
-        tax_report_str = "None uploaded yet."
-        if latest_tax_imp and latest_tax_imp.reconciliation_summary:
-            tr = latest_tax_imp.reconciliation_summary
-            tax_report_str = (
-                f"{tr.get('tax_year')}: US Dividends ${tr.get('dividend_total_usd')} (₹{tr.get('dividend_total_inr')}) "
-                f"across {tr.get('dividend_row_count')} payouts; US Tax Withheld ${tr.get('us_tax_withheld_usd')} "
-                f"(₹{tr.get('us_tax_withheld_inr')}, effective rate {tr.get('form_67_effective_rate')}); "
-                f"Realised Cap Gains ST ₹{tr.get('capital_gain_st_inr')} / LT ₹{tr.get('capital_gain_lt_inr')}; "
-                f"Schedule FA: {len(tr.get('fa_a2_accounts', []))} custodial account, {tr.get('fa_a3_lot_count')} equity lots."
+        ctx_lines = [
+            f"Investor Snapshot: Net Worth ₹{ma.total_net_worth_inr:,} ({ma.usd_exposure_pct}% US / {ma.inr_exposure_pct}% India, FX ₹{ma.usd_inr_rate}/$)."
+        ]
+        if wants_portfolio:
+            us_str = ", ".join(f"{h.ticker} (${h.market_value_usd}, PnL ${h.unrealised_pnl_usd})" for h in us_holdings)
+            in_str = ", ".join(f"{h.ticker} (₹{h.market_value_usd}, PnL ₹{h.unrealised_pnl_usd})" for h in in_holdings)
+            warnings_str = "; ".join(w.message for w in risk.warnings) or "None"
+            ctx_lines.extend(
+                [
+                    f"US Holdings ({latest_us.snapshot_date if latest_us else 'N/A'}): {us_str or 'None'}.",
+                    f"India MFs ({latest_in.snapshot_date if latest_in else 'N/A'}): {in_str or 'None'}.",
+                    f"US XIRR: {xirr.xirr_pct}% ({xirr.status}) | Effective bets: ~{div.effective_positions_n} | Leverage: {div.total_leverage_multiplier}x | Warnings: {warnings_str}.",
+                ]
+            )
+        else:
+            # General market/stock research query: keep context tiny (saves ~70% input tokens!)
+            ctx_lines.append(f"Current US tickers held: {', '.join(sorted(h.ticker for h in us_holdings)) or 'None'}.")
+
+        if wants_tax:
+            tax_str = "; ".join(f"{r.rule_name} ({r.jurisdiction})" for r in tax_rules)
+            missing_profile = ", ".join(
+                p.field_key.replace("_", " ")
+                for p in profile_rows
+                if p.field_value.get("value") is None and "target_inr" not in p.field_value
+            ) or "None"
+            harvest_tickers = ", ".join(c.ticker for c in harvest.candidates) or "None"
+            tax_report_str = "None uploaded yet."
+            if latest_tax_imp and latest_tax_imp.reconciliation_summary:
+                tr = latest_tax_imp.reconciliation_summary
+                tax_report_str = (
+                    f"{tr.get('tax_year')}: Div ${tr.get('dividend_total_usd')} (₹{tr.get('dividend_total_inr')}), "
+                    f"US Tax Withheld ${tr.get('us_tax_withheld_usd')} (₹{tr.get('us_tax_withheld_inr')}), "
+                    f"Cap Gains ST ₹{tr.get('capital_gain_st_inr')} / LT ₹{tr.get('capital_gain_lt_inr')}, "
+                    f"FA: {len(tr.get('fa_a2_accounts', []))} acct / {tr.get('fa_a3_lot_count')} lots."
+                )
+            ctx_lines.extend(
+                [
+                    f"Imported Tax Report: {tax_report_str}",
+                    f"FY2026-27 Tax Rules: {tax_str}.",
+                    f"Harvestable Losses: -${harvest.total_harvestable_loss_usd} (-₹{harvest.total_harvestable_loss_inr}) in {harvest_tickers}.",
+                    f"Unconfirmed profile items: {missing_profile}.",
+                ]
             )
 
-        grounding = (
-            f"Combined Net Worth: ₹{ma.total_net_worth_inr:,} ({ma.usd_exposure_pct}% US / {ma.inr_exposure_pct}% India, FX ₹{ma.usd_inr_rate}/$).\n"
-            f"US Holdings ({latest_us.snapshot_date if latest_us else 'N/A'}): {us_str or 'None'}.\n"
-            f"India MFs ({latest_in.snapshot_date if latest_in else 'N/A'}): {in_str or 'None'}.\n"
-            f"Estimated US XIRR: {xirr.xirr_pct}% ({xirr.status}).\n"
-            f"Diversification & Risk: {div.positions_count} positions acting like ~{div.effective_positions_n} independent bets, "
-            f"effective market leverage {div.total_leverage_multiplier}x. Active warnings: {warnings_str}.\n"
-            f"Tax-Loss Harvesting candidates: -${harvest.total_harvestable_loss_usd} (-₹{harvest.total_harvestable_loss_inr}) across {harvest_tickers}.\n"
-            f"Imported US Tax Report: {tax_report_str}\n"
-            f"Loaded FY2026-27 Tax Rules: {tax_str}.\n"
-            f"Unconfirmed profile items: {missing_profile}.\n"
-            f"Recent Decision Journal: {journal_str}."
-        )
+        if wants_journal:
+            journal_str = "; ".join(j.user_note for j in journals) or "None"
+            ctx_lines.append(f"Decision Journal: {journal_str}.")
+
+        grounding = "\n".join(ctx_lines)
 
         prior_chat = chat_memory.format_for_prompt(user_id)
         llm = build_llm_client(get_settings())

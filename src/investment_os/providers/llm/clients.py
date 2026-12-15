@@ -76,14 +76,17 @@ class GeminiLLMClient:
             "x-goog-api-key": self._api_key,
             "content-type": "application/json",
         }
-        body = {
-            "system_instruction": {"parts": [{"text": system_prompt}]},
-            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-        }
-
         resp: httpx.Response | None = None
         used_model = primary
         for model in candidate_models:
+            gen_cfg: dict = {"maxOutputTokens": 650, "temperature": 0.3}
+            if model.startswith(("gemini-2.5", "gemini-3")):
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": 512}
+            body = {
+                "system_instruction": {"parts": [{"text": system_prompt}]},
+                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "generationConfig": gen_cfg,
+            }
             url = f"{self.BASE_URL}/{model}:generateContent"
             resp = _post_with_retry(
                 url,
@@ -157,7 +160,7 @@ class AnthropicLLMClient:
         }
         body = {
             "model": model,
-            "max_tokens": 1024,
+            "max_tokens": 650,
             "system": system_prompt,
             "messages": [{"role": "user", "content": user_prompt}],
         }
@@ -223,6 +226,7 @@ class OpenAILLMClient:
         }
         body = {
             "model": model,
+            "max_tokens": 650,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},

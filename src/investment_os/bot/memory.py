@@ -7,8 +7,9 @@ from collections import defaultdict
 
 import redis
 
-DEFAULT_MAX_TURNS = 12  # 6 user + 6 assistant messages
+DEFAULT_MAX_TURNS = 6  # 3 user + 3 assistant messages (token-efficient)
 DEFAULT_TTL_SECONDS = 86400  # 24 hours
+DEFAULT_MAX_CHARS_PER_TURN = 280
 
 
 class ConversationMemory:
@@ -42,7 +43,7 @@ class ConversationMemory:
 
     def append(self, user_id: int, role: str, text: str) -> None:
         history = self.get_history(user_id)
-        history.append({"role": role, "text": text.strip()[:1200]})
+        history.append({"role": role, "text": text.strip()[:DEFAULT_MAX_CHARS_PER_TURN]})
         trimmed = history[-self._max_turns :]
         self._local[user_id] = trimmed
         if self._redis is not None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import html
 import json
 import re
@@ -14,6 +15,7 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction, ParseMode
+from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from investment_os.agents.specialists import (
@@ -35,6 +37,7 @@ from investment_os.bot.formatting import (
     section,
 )
 from investment_os.bot.memory import ConversationMemory
+from investment_os.bot.tab_ui import TabCardStore, parse_tabbed_answer, render_tabbed_card
 from investment_os.core.config import get_settings
 from investment_os.db.models import (
     Alert,
@@ -79,9 +82,11 @@ def build_intelligence_handlers(
     session_factory: Callable[[], Session],
     redis_client=None,
     memory: ConversationMemory | None = None,
+    tab_store: TabCardStore | None = None,
 ):
     """Build all visually polished, data-backed Telegram commands."""
     chat_memory = memory or ConversationMemory(redis_client=redis_client)
+    cards = tab_store or TabCardStore(redis_client=redis_client)
 
     async def portfolio_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         with session_factory() as db:
@@ -1114,13 +1119,18 @@ def build_intelligence_handlers(
                 llm.generate,
                 system_prompt=(
                     "You are Investment OS, a sharp, friendly personal wealth & India-US tax advisor.\n"
-                    "STYLE & RULES:\n"
-                    "1. Answer ONLY what the user actually asked in their LATEST message — in clear, natural, plain English.\n"
-                    "2. Give genuine, actionable insight backed by their real numbers (explain 'so what?', don't dump raw stats).\n"
-                    "3. NEVER recite a generic portfolio/tax summary unless asked, and NEVER repeat points from earlier turns.\n"
-                    "4. NEVER mention internal field names, JSON keys, rule counts, or model names.\n"
-                    "5. Keep replies concise and scannable (under 150 words, short paragraphs or 2-4 crisp bullets).\n"
-                    "6. Never fabricate prices/tax rates or claim to execute trades."
+                    "Return STRICT JSON ONLY (no markdown prose outside JSON) matching this schema:\n"
+                    "{\n"
+                    '  "title": "Emoji + short 3-5 word title (e.g. 🧾 FY2026-27 Tax Plan)",\n'
+                    '  "tldr": "One crisp plain-English sentence directly answering the user (<= 20 words).",\n'
+                    '  "summary_bullets": ["2 to 4 ultra-short scannable insights (<= 14 words each)"],\n'
+                    '  "metrics": [{"label": "Short metric name", "value": "Exact formatted figure"}],\n'
+                    '  "next_steps": ["2 to 3 concrete actionable next steps (<= 14 words each)"]\n'
+                    "}\n"
+                    "RULES:\n"
+                    "1. Answer ONLY what the user asked in their latest message — never write paragraphs.\n"
+                    "2. Use ONLY verified numbers from context; never invent prices/tax rates or claim to execute trades.\n"
+                    "3. Keep every bullet punchy & scannable for mobile Telegram. Omit empty arrays if not applicable."
                 ),
                 user_prompt=(
                     f"=== INVESTOR CONTEXT (use only what is relevant to the user's question) ===\n{grounding}\n\n"
@@ -1131,11 +1141,16 @@ def build_intelligence_handlers(
                 tier="cloud_primary",
             )
             if reply.available and reply.text:
+                card = parse_tabbed_answer(reply.text)
+                card_id = cards.save(card)
+                msg_html, kb = render_tabbed_card(card, card_id, active_tab="summary")
+                memory_text = card.tldr + (" " + "; ".join(card.summary_bullets) if card.summary_bullets else "")
                 chat_memory.append(user_id, "user", question)
-                chat_memory.append(user_id, "assistant", reply.text)
+                chat_memory.append(user_id, "assistant", memory_text.strip() or reply.text)
                 await update.effective_message.reply_text(
-                    llm_to_html(reply.text),
+                    msg_html,
                     parse_mode=ParseMode.HTML,
+                    reply_markup=kb,
                 )
                 return
         except ProviderError:
@@ -1282,13 +1297,18 @@ def build_document_upload_handler(
     return handle_document
 
 
-def build_callback_handler(session_factory: Callable[[], Session], redis_client=None):
-    """Handle 1-tap inline keyboard buttons for watchlist add/remove and quick nav."""
+def build_callback_handler(
+    session_factory: Callable[[], Session],
+    redis_client=None,
+    tab_store: TabCardStore | None = None,
+):
+    """Handle 1-tap inline buttons for tabbed AI cards, watchlist add/remove, and quick nav."""
     from investment_os.bot.handlers.phase9 import build_phase9_handlers
     from investment_os.bot.handlers.pro_tools import build_pro_tools_handlers
 
+    cards = tab_store or TabCardStore(redis_client=redis_client)
     nav_handlers = {
-        **build_intelligence_handlers(session_factory, redis_client=redis_client),
+        **build_intelligence_handlers(session_factory, redis_client=redis_client, tab_store=cards),
         **build_phase9_handlers(session_factory),
         **build_pro_tools_handlers(session_factory),
     }
@@ -1297,8 +1317,22 @@ def build_callback_handler(session_factory: Callable[[], Session], redis_client=
         query = update.callback_query
         if query is None or not query.data:
             return
-        await query.answer()
         parts = query.data.split(":")
+
+        # Interactive in-place tab switching for AI answers: tab:<card_id>:<tab_name>
+        if len(parts) == 3 and parts[0] == "tab":
+            card_id, target_tab = parts[1], parts[2]
+            card = cards.get(card_id)
+            if card is None:
+                await query.answer("This card expired — ask again to refresh!", show_alert=False)
+                return
+            await query.answer()
+            msg_html, kb = render_tabbed_card(card, card_id, active_tab=target_tab)
+            with contextlib.suppress(BadRequest):
+                await query.edit_message_text(msg_html, parse_mode=ParseMode.HTML, reply_markup=kb)
+            return
+
+        await query.answer()
 
         if len(parts) == 2 and parts[0] == "nav" and parts[1] in nav_handlers:
             await nav_handlers[parts[1]](update, context)

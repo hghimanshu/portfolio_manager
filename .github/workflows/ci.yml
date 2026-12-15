@@ -43,7 +43,7 @@ jobs:
         run: ruff check src tests
 
   test:
-    name: Test Suite (Python 3.12)
+    name: Test Suite & Coverage (Python 3.12)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository (SHA-256 compatible)
@@ -64,19 +64,120 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
-      - name: Run pytest (CI synthetic fixtures + guardrails)
+      - name: Run pytest with coverage gate (>= 60%)
         env:
           INVESTMENT_OS_USE_SYNTHETIC_FIXTURES: "1"
           APP_ENV: "test"
           DATABASE_URL: "sqlite:///:memory:"
           TELEGRAM_BOT_TOKEN: "000000000:TEST_CI_TOKEN_NOT_REAL"
           TELEGRAM_ALLOWED_USER_IDS: "111"
-        run: pytest -v --tb=short
+        run: pytest -v --tb=short --cov=investment_os --cov-report=term-missing --cov-fail-under=60
+
+  postgres-check:
+    name: PostgreSQL 16 Schema & Seeding Check
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: investment_os
+          POSTGRES_PASSWORD: ci_test_password
+          POSTGRES_DB: investment_os_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout repository (SHA-256 compatible)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+        run: |
+          git clone --depth=1 --branch "$REF" "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Verify real Postgres 16 DDL, JSONB, NUMERIC & idempotent seeding
+        env:
+          INVESTMENT_OS_USE_SYNTHETIC_FIXTURES: "1"
+          APP_ENV: "test"
+          DATABASE_URL: "postgresql+psycopg://investment_os:ci_test_password@127.0.0.1:5432/investment_os_ci"
+          TELEGRAM_BOT_TOKEN: "000000000:TEST_CI_TOKEN_NOT_REAL"
+          TELEGRAM_ALLOWED_USER_IDS: "111"
+        run: |
+          python -m investment_os.db.init_db
+          python -m investment_os.db.init_db
+          python -c "
+          from pathlib import Path
+          import tempfile
+          from investment_os.db.base import get_session_factory
+          from investment_os.db.models import SecurityMaster, TaxRule, Transaction
+          from investment_os.engines.portfolio import reconcile_latest_snapshot
+          from investment_os.ingestion.pipeline import ImportPipeline
+          from tests.fixtures import get_full_file, get_holdings_file
+
+          with get_session_factory()() as db:
+              assert db.query(SecurityMaster).count() >= 10
+              assert db.query(TaxRule).count() >= 6
+              with tempfile.TemporaryDirectory() as tmp:
+                  p = ImportPipeline(db, archive_dir=Path(tmp))
+                  r1 = p.import_file(get_full_file())
+                  r2 = p.import_file(get_holdings_file())
+                  assert r1.rows_inserted == 380
+                  assert r2.rows_inserted == 12
+                  summary = reconcile_latest_snapshot(db, persist_findings=True)
+                  assert summary.snapshot_available is True
+                  assert db.query(Transaction).count() == 380
+          print('PostgreSQL 16 integration check PASSED!')
+          "
+
+  security:
+    name: Security & Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-256 compatible)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+        run: |
+          git clone --depth=1 --branch "$REF" "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" .
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package and pip-audit
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pip-audit
+
+      - name: Audit Python dependencies for CVEs
+        run: pip-audit --desc on
+
+      - name: Scan working tree for leaked secrets (Gitleaks)
+        run: |
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.24.2/gitleaks_8.24.2_linux_x64.tar.gz -o /tmp/gitleaks.tar.gz
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          /tmp/gitleaks dir . --no-banner --redact --verbose
 
   docker-build:
     name: Docker Image Build Check
     runs-on: ubuntu-latest
-    needs: [lint, test]
+    needs: [lint, test, postgres-check, security]
     steps:
       - name: Checkout repository (SHA-256 compatible)
         env:

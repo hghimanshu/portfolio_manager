@@ -42,9 +42,9 @@ def build_phase9_handlers(session_factory: Callable[[], Session]):
             for b in rep.buckets
         ]
         buckets_block = (
-            "<blockquote>" + "\n\n".join(bucket_lines) + "</blockquote>"
+            "" + "\n\n".join(bucket_lines) + ""
             if bucket_lines
-            else "<blockquote>No holdings loaded yet.</blockquote>"
+            else "No holdings loaded yet."
         )
         missing_block = (
             "\n📥 <b>Add Remaining Sleeves (drop CSV/XLSX here):</b>\n"
@@ -56,11 +56,11 @@ def build_phase9_handlers(session_factory: Callable[[], Session]):
         msg = (
             f"🌐 <b>Multi-Asset Net Worth (Phase 9)</b>\n"
             f"{DIVIDER}\n"
-            "<blockquote>"
+            ""
             f"💰 <b>Tracked Net Worth:</b> <code>₹{rep.total_net_worth_inr:,}</code>\n"
             f"💱 <b>Currency Split:</b> 🇺🇸 <code>{rep.usd_exposure_pct}%</code> USD  ·  🇮🇳 <code>{rep.inr_exposure_pct}%</code> INR\n"
             f"🎯 <b>₹5 Cr (2030) Goal:</b> <code>{progress_bar(rep.goal_progress_pct, 10)}</code> <code>{rep.goal_progress_pct}%</code>"
-            "</blockquote>\n\n"
+            "\n\n"
             f"📊 <b>Asset-Class Breakdown</b>\n{buckets_block}"
             f"{missing_block}"
         )
@@ -91,8 +91,8 @@ def build_phase9_handlers(session_factory: Callable[[], Session]):
                 c1 = f"<code>{snap.cagr_1y_pct:+}%</code>" if snap.cagr_1y_pct is not None else "—"
                 c3 = f"<code>{snap.cagr_3y_pct:+}%</code>" if snap.cagr_3y_pct is not None else "—"
                 mf_cards.append(
-                    f"<blockquote>📈 <b>{esc(short_name)}</b> (<i>{esc(cat)}</i>)\n"
-                    f"💵 NAV <code>₹{snap.nav_inr}</code> ({snap.nav_date}) · 1Y {c1} · 3Y {c3}</blockquote>"
+                    f"📈 <b>{esc(short_name)}</b> (<i>{esc(cat)}</i>)\n"
+                    f"💵 NAV <code>₹{snap.nav_inr}</code> ({snap.nav_date}) · 1Y {c1} · 3Y {c3}"
                 )
             except ProviderError:
                 continue
@@ -122,9 +122,9 @@ def build_phase9_handlers(session_factory: Callable[[], Session]):
                     if not sym:
                         continue
                     eq_cards.append(
-                        f"<blockquote>🇮🇳 <b>{sym}</b> — {esc(idea.get('name', sym))} (<i>{esc(idea.get('sector', 'NSE'))}</i>)\n"
+                        f"🇮🇳 <b>{sym}</b> — {esc(idea.get('name', sym))} (<i>{esc(idea.get('sector', 'NSE'))}</i>)\n"
                         f"✅ {esc(idea.get('why', ''))}\n"
-                        f"⚠️ {esc(idea.get('risk', ''))}</blockquote>"
+                        f"⚠️ {esc(idea.get('risk', ''))}"
                     )
                     btns.append(InlineKeyboardButton(f"➕ Watch {sym}", callback_data=f"watch:add:{sym}"))
         except (ProviderError, ValueError):
@@ -134,9 +134,9 @@ def build_phase9_handlers(session_factory: Callable[[], Session]):
             f"🇮🇳 <b>CIO India Briefing — Live AMFI MFs &amp; Equities</b>\n"
             f"{DIVIDER}\n"
             "<b>Direct Mutual Funds (Live AMFI NAV &amp; CAGR):</b>\n"
-            + ("\n".join(mf_cards) or "<blockquote><i>AMFI feed temporarily unavailable.</i></blockquote>")
+            + ("\n".join(mf_cards) or "<i>AMFI feed temporarily unavailable.</i>")
             + "\n\n<b>Institutional NSE Equity Ideas:</b>\n"
-            + ("\n".join(eq_cards) or "<blockquote><i>Try refreshing for NSE equity ideas.</i></blockquote>")
+            + ("\n".join(eq_cards) or "<i>Try refreshing for NSE equity ideas.</i>")
             + "\n<i>Historical CAGR is not guaranteed. Verify live NSE quotes on your broker.</i>"
         )
         kb = []
@@ -200,10 +200,10 @@ def build_phase9_handlers(session_factory: Callable[[], Session]):
                 except ProviderError:
                     continue
             cards.append(
-                f"<blockquote>🪙 <b>{sym}</b> — {esc(idea.get('name', sym))}\n"
+                f"🪙 <b>{sym}</b> — {esc(idea.get('name', sym))}\n"
                 f"💵 <code>{price_str}</code>  •  🏷️ <i>{esc(idea.get('category', 'ETF'))}</i>\n"
                 f"✅ {esc(idea.get('why', ''))}\n"
-                f"⚠️ {esc(idea.get('risk', ''))}</blockquote>"
+                f"⚠️ {esc(idea.get('risk', ''))}"
             )
             btns.append(InlineKeyboardButton(f"➕ Watch {sym}", callback_data=f"watch:add:{sym}"))
             if len(cards) == 3:
@@ -248,14 +248,14 @@ def build_phase9_handlers(session_factory: Callable[[], Session]):
             f"<i>Tailored for an Indian Resident in the 30% Tax Slab</i>\n"
             f"{DIVIDER}\n\n"
             "🇮🇳 <b>Under-Used India Tax-Smart Yield Instruments</b>\n"
-            "<blockquote>"
+            ""
             "1. <b>Arbitrage Funds (Direct)</b> — Cash/emergency parking taxed like <i>equity</i> instead of 30% FD slab. Massive post-tax edge over bank FDs.\n\n"
             "2. <b>Sovereign Gold Bonds (Secondary NSE)</b> — 2.5% p.a. fixed interest + <i>tax-free capital gain if held to maturity</i> (compare vs SGOL!). Watch secondary liquidity.\n\n"
             "3. <b>SEBI-Regulated REITs &amp; InvITs</b> (e.g. Embassy REIT, Mindspace REIT, IndiGrid InvIT) — Institutional commercial real estate &amp; power grids paying quarterly cash distributions. <i>Check dividend vs interest vs debt-repayment tax split with CA.</i>\n\n"
             "4. <b>RBI Retail Direct G-Secs &amp; AAA/AA+ Senior Secured NCDs</b> — Direct sovereign bonds (zero default risk) or listed investment-grade NCDs. <i>Avoid unrated high-yield bonds!</i>"
-            "</blockquote>\n\n"
+            "\n\n"
             "🇺🇸 <b>US Treasury &amp; Credit ETFs (Live Finnhub Prices)</b>\n"
-            "<blockquote>" + "\n".join(us_cards) + "</blockquote>\n"
+            "" + "\n".join(us_cards) + "\n"
             "<i>Advisory only · Confirm post-tax yields &amp; credit ratings before investing.</i>"
         )
         kb = [

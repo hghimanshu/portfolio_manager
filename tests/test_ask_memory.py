@@ -78,3 +78,38 @@ async def test_ask_preserves_multiturn_memory_and_quoted_reply(db_session_factor
         u_clear = _fake_msg(111, "/clear_chat")
         await handlers["clear_chat"](u_clear, None)
         assert mem.get_history(111) == []
+
+
+@pytest.mark.asyncio
+async def test_greeting_and_persistent_menu_routing(db_session_factory, tmp_path):
+    from investment_os.bot.formatting import BTN_ASK_AI, BTN_INSIGHTS, BTN_PORTFOLIO, BTN_TAX
+
+    with db_session_factory() as db:
+        seed_tax_rules(db)
+        ImportPipeline(db, archive_dir=tmp_path / "archive").import_file(FILE_HOLDINGS)
+
+    handlers = build_intelligence_handlers(db_session_factory, memory=ConversationMemory(redis_client=None))
+    fake_llm = _CapturingLLM()
+
+    with patch("investment_os.bot.handlers.intelligence.build_llm_client", return_value=fake_llm):
+        # Casual "Hey" must reply warmly WITHOUT calling LLM or dumping portfolio
+        u_hey = _fake_msg(111, "Hey!")
+        await handlers["ask"](u_hey, None)
+        assert len(fake_llm.prompts) == 0
+        hey_reply = u_hey.effective_message.reply_text.call_args[0][0]
+        assert "Hey" in hey_reply
+        assert "<blockquote>" not in hey_reply
+
+        # 4 persistent menu buttons route directly without calling LLM
+        for btn_label, expected_snippet in [
+            (BTN_PORTFOLIO, "US Portfolio"),
+            (BTN_INSIGHTS, "Portfolio Insights"),
+            (BTN_TAX, "India–US Tax Summary"),
+            (BTN_ASK_AI, "Ask Me Anything"),
+        ]:
+            u_btn = _fake_msg(111, btn_label)
+            await handlers["ask"](u_btn, None)
+            btn_reply = u_btn.effective_message.reply_text.call_args[0][0]
+            assert expected_snippet in btn_reply
+            assert "<blockquote>" not in btn_reply
+        assert len(fake_llm.prompts) == 0

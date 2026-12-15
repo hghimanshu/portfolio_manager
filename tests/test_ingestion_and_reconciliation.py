@@ -1,7 +1,6 @@
 """Phase 2 tests against real INDmoney .xlsx exports, CSV, dedup, and reconciliation."""
 
 from decimal import Decimal
-from pathlib import Path
 
 from investment_os.db.models import (
     AssetClass,
@@ -15,11 +14,11 @@ from investment_os.db.models import (
 from investment_os.engines.portfolio import compute_provisional_xirr, reconcile_latest_snapshot
 from investment_os.ingestion.indmoney_parser import parse_indmoney_file
 from investment_os.ingestion.pipeline import ImportPipeline
+from tests.fixtures import get_2027_file, get_full_file, get_holdings_file
 
-IMPORTS_DIR = Path(__file__).resolve().parents[1] / "data" / "imports"
-FILE_2027 = IMPORTS_DIR / "4559536_ALL_2027_v13.xlsx"
-FILE_FULL = IMPORTS_DIR / "4559536_ALL_20190101_20261211_v13.xlsx"
-FILE_HOLDINGS = IMPORTS_DIR / "4559536_ALL_20261211_v13.xlsx"
+FILE_2027 = get_2027_file()
+FILE_FULL = get_full_file()
+FILE_HOLDINGS = get_holdings_file()
 
 
 def test_parse_2027_export_flags_3_cent_commission_discrepancy():

@@ -2,7 +2,6 @@
 
 from datetime import date
 from decimal import Decimal
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -15,9 +14,9 @@ from investment_os.engines.multi_asset import enable_phase_9, evaluate_multi_ass
 from investment_os.ingestion.indian_parser import import_indian_holdings
 from investment_os.ingestion.pipeline import ImportPipeline
 from investment_os.providers.india.amfi import AmfiMfProvider
+from tests.fixtures import get_holdings_file
 
-IMPORTS_DIR = Path(__file__).resolve().parents[1] / "data" / "imports"
-FILE_HOLDINGS = IMPORTS_DIR / "4559536_ALL_20261211_v13.xlsx"
+FILE_HOLDINGS = get_holdings_file()
 
 
 def test_indian_equity_and_mf_import_and_multi_asset_inr(db_session, tmp_path):

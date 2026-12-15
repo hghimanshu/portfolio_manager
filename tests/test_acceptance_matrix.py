@@ -3,7 +3,6 @@
 Criterion #20 (cloud uptime with local MacBook switched off) is verified operationally in Phase 8.
 """
 
-from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -23,11 +22,11 @@ from investment_os.db.seeds.tax_rules import seed_tax_rules
 from investment_os.engines.portfolio import reconcile_latest_snapshot
 from investment_os.ingestion.pipeline import ImportPipeline
 from investment_os.reporting.reports import build_daily_report, build_weekly_report
+from tests.fixtures import get_2027_file, get_full_file, get_holdings_file
 
-IMPORTS_DIR = Path(__file__).resolve().parents[1] / "data" / "imports"
-FILE_FULL = IMPORTS_DIR / "4559536_ALL_20190101_20261211_v13.xlsx"
-FILE_2027 = IMPORTS_DIR / "4559536_ALL_2027_v13.xlsx"
-FILE_HOLDINGS = IMPORTS_DIR / "4559536_ALL_20261211_v13.xlsx"
+FILE_FULL = get_full_file()
+FILE_2027 = get_2027_file()
+FILE_HOLDINGS = get_holdings_file()
 
 
 def test_admin_token_enforcement_on_system_status(db_session):

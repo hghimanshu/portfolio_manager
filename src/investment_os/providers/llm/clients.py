@@ -79,7 +79,7 @@ class GeminiLLMClient:
         resp: httpx.Response | None = None
         used_model = primary
         for model in candidate_models:
-            gen_cfg: dict = {"maxOutputTokens": 650, "temperature": 0.3}
+            gen_cfg: dict = {"maxOutputTokens": 1024, "temperature": 0.3}
             if model.startswith(("gemini-2.5", "gemini-3")):
                 gen_cfg["thinkingConfig"] = {"thinkingBudget": 512}
             body = {
@@ -169,7 +169,7 @@ class AnthropicLLMClient:
         for model in candidate_models:
             body = {
                 "model": model,
-                "max_tokens": 650,
+                "max_tokens": 1024,
                 "system": system_prompt,
                 "messages": [{"role": "user", "content": user_prompt}],
             }
@@ -241,7 +241,7 @@ class OpenAILLMClient:
         }
         body = {
             "model": model,
-            "max_tokens": 650,
+            "max_tokens": 1024,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},

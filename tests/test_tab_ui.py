@@ -148,3 +148,24 @@ def test_gemini_client_falls_back_on_429_and_uses_header_auth():
     assert res.text == "Fallback worked!"
     assert res.model == "gemini-2.5-flash"
     assert len(seen_urls) == 2
+
+
+def test_parse_truncated_fenced_json_never_leaks_raw_json():
+    truncated = (
+        '```json\n{\n'
+        '  "title": "🚀 Diversification & High-Impact Stock Picks",\n'
+        '  "tldr": "Here are non-leveraged ETFs plus high-conviction cyber stocks.",\n'
+        '  "summary_bullets": [\n'
+        '    "PANW & CRWD lead enterprise AI cybersecurity consolidation",\n'
+        '    "SNDK benefits from AI data-center NAND storage demand"\n'
+        '  ],\n'
+        '  "metrics": [{"label": "US Exposure", "value": "67.6%"}'
+    )
+    card = parse_tabbed_answer(truncated)
+    assert card.title == "🚀 Diversification & High-Impact Stock Picks"
+    assert "non-leveraged ETFs" in card.tldr
+    assert len(card.summary_bullets) == 2
+    assert len(card.metrics) == 1
+    msg, _ = render_tabbed_card(card, "cid1", active_tab="summary")
+    assert "```json" not in msg
+    assert '"title"' not in msg

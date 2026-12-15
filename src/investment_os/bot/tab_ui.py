@@ -74,9 +74,44 @@ class TabCardStore:
             return None
 
 
+def _extract_partial_json_fields(text: str) -> TabbedAnswer | None:
+    """Recover clean fields if an LLM JSON response was truncated before the closing brace."""
+    title_m = re.search(r'"title"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
+    tldr_m = re.search(r'"tldr"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
+    if not (title_m or tldr_m):
+        return None
+
+    def _unescape(s: str) -> str:
+        return s.replace('\\"', '"').replace("\\n", " ").strip()
+
+    def _extract_string_array(key: str) -> list[str]:
+        m = re.search(rf'"{key}"\s*:\s*\[([^\]]*)', text)
+        if not m:
+            return []
+        return [_unescape(item) for item in re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1))[:5] if item.strip()]
+
+    metrics: list[MetricRow] = []
+    m_block = re.search(r'"metrics"\s*:\s*\[([^\]]*)', text)
+    if m_block:
+        for lbl, val in re.findall(
+            r'"label"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"value"\s*:\s*"((?:[^"\\]|\\.)*)"',
+            m_block.group(1),
+        )[:6]:
+            metrics.append(MetricRow(label=_unescape(lbl), value=_unescape(val)))
+
+    return TabbedAnswer(
+        title=_unescape(title_m.group(1))[:60] if title_m else "💬 Investment OS",
+        tldr=_unescape(tldr_m.group(1)) if tldr_m else "",
+        summary_bullets=_extract_string_array("summary_bullets"),
+        metrics=metrics,
+        next_steps=_extract_string_array("next_steps"),
+    )
+
+
 def parse_tabbed_answer(raw_text: str) -> TabbedAnswer:
     """Parse structured JSON from the LLM, or auto-format plain text into crisp short bullets."""
-    cleaned = raw_text.strip()
+    # Strip markdown code fences (```json ... ```) cleanly
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip(), flags=re.IGNORECASE).strip()
     match = re.search(r"\{[\s\S]*\}", cleaned)
     if match:
         try:
@@ -96,6 +131,12 @@ def parse_tabbed_answer(raw_text: str) -> TabbedAnswer:
                 )
         except (json.JSONDecodeError, ValueError, TypeError):
             pass
+
+    # Recover cleanly if JSON was truncated mid-stream (never leak raw JSON into Telegram!)
+    if '"title"' in cleaned or '"tldr"' in cleaned or cleaned.startswith("{"):
+        recovered = _extract_partial_json_fields(cleaned)
+        if recovered is not None:
+            return recovered
 
     # Fallback: split plain text into concise scannable lines (never a 40-line wall)
     lines = [

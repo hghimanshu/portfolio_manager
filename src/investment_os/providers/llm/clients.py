@@ -12,6 +12,29 @@ from investment_os.core.config import Settings
 from investment_os.providers.base import MissingApiKeyError, ProviderError, RateLimitError
 from investment_os.providers.llm.base import LLMClient, LLMResponse, ModelTier, NullLLMClient
 
+_LLM_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=15.0, pool=10.0)
+
+
+def _post_with_retry(
+    url: str,
+    *,
+    provider_name: str,
+    transport: httpx.BaseTransport | None = None,
+    headers: dict[str, str] | None = None,
+    params: dict[str, str] | None = None,
+    json_body: dict | None = None,
+    max_attempts: int = 2,
+) -> httpx.Response:
+    """POST to an LLM endpoint with 60s read timeout, 1 retry, and clean ProviderError wrapping."""
+    last_exc: Exception | None = None
+    for _ in range(max_attempts):
+        try:
+            with httpx.Client(transport=transport, timeout=_LLM_TIMEOUT) as client:
+                return client.post(url, headers=headers, params=params, json=json_body)
+        except httpx.HTTPError as exc:
+            last_exc = exc
+    raise ProviderError(f"{provider_name} request timed out or failed: {last_exc}") from last_exc
+
 
 class GeminiLLMClient:
     """Google Gemini API client (recommended free-tier cloud option)."""
@@ -48,8 +71,13 @@ class GeminiLLMClient:
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
         }
-        with httpx.Client(transport=self._transport, timeout=30.0) as client:
-            resp = client.post(url, params={"key": self._api_key}, json=body)
+        resp = _post_with_retry(
+            url,
+            provider_name=self.provider_name,
+            transport=self._transport,
+            params={"key": self._api_key},
+            json_body=body,
+        )
         if resp.status_code == 429:
             raise RateLimitError("Gemini API rate limit exceeded (HTTP 429).")
         if resp.status_code >= 400:
@@ -113,8 +141,13 @@ class AnthropicLLMClient:
             "system": system_prompt,
             "messages": [{"role": "user", "content": user_prompt}],
         }
-        with httpx.Client(transport=self._transport, timeout=30.0) as client:
-            resp = client.post(self.API_URL, headers=headers, json=body)
+        resp = _post_with_retry(
+            self.API_URL,
+            provider_name=self.provider_name,
+            transport=self._transport,
+            headers=headers,
+            json_body=body,
+        )
         if resp.status_code == 429:
             raise RateLimitError("Anthropic API rate limit exceeded (HTTP 429).")
         if resp.status_code >= 400:
@@ -175,8 +208,13 @@ class OpenAILLMClient:
                 {"role": "user", "content": user_prompt},
             ],
         }
-        with httpx.Client(transport=self._transport, timeout=30.0) as client:
-            resp = client.post(self.API_URL, headers=headers, json=body)
+        resp = _post_with_retry(
+            self.API_URL,
+            provider_name=self.provider_name,
+            transport=self._transport,
+            headers=headers,
+            json_body=body,
+        )
         if resp.status_code == 429:
             raise RateLimitError("OpenAI API rate limit exceeded (HTTP 429).")
         if resp.status_code >= 400:

@@ -104,6 +104,7 @@ async def test_full_telegram_intelligence_commands(db_session_factory, tmp_path)
     expected_cmds = {
         "portfolio",
         "holdings",
+        "insights",
         "sync_market",
         "market",
         "opportunities",

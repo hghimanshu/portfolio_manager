@@ -62,7 +62,7 @@ async def test_authorized_user_can_start_and_toggle_pause(db_session_factory):
     update_start = _fake_update(111, "/start")
     await guard(handlers["start"])(update_start, None)
     reply_start = update_start.effective_message.reply_text.call_args[0][0]
-    assert "Investment OS — Online (ACTIVE)" in reply_start
+    assert "Investment OS" in reply_start and "ACTIVE" in reply_start
     assert "Zero Trading Permissions" in reply_start
 
     update_pause = _fake_update(111, "/pause_all")

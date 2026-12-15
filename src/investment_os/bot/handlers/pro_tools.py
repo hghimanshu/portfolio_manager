@@ -52,18 +52,18 @@ def build_pro_tools_handlers(session_factory: Callable[[], Session]):
             f"🎯 <b>Goal Trajectory — ₹5 Cr by {g.target_year}</b>\n"
             "<i>Tracks how your current wealth + monthly SIP compounds toward your goal.</i>\n"
             f"{DIVIDER}\n"
-            "<blockquote>"
+            ""
             f"• <b>Base Wealth:</b> <code>₹{g.current_net_worth_inr:,}</code>  |  <b>SIP:</b> <code>₹{g.monthly_sip_inr:,}/mo</code>\n"
             f"• <b>Time Left:</b> <code>{g.years_left} yrs</code>\n"
             f"• <b>Progress:</b> <code>{progress_bar(pct, 10)}</code> <code>{pct}%</code>"
-            "</blockquote>\n\n"
+            "\n\n"
             "📈 <b>Projected Corpus by 2030:</b>\n"
-            "<blockquote>"
+            ""
             f"• At <b>12% CAGR:</b> <code>₹{g.projected_12pct_inr:,}</code>\n"
             f"• At <b>15% CAGR:</b> <code>₹{g.projected_15pct_inr:,}</code>\n"
             f"• At <b>18% CAGR:</b> <code>₹{g.projected_18pct_inr:,}</code>\n"
             f"⚡ <b>SIP needed at 15% CAGR:</b> <code>₹{g.required_monthly_sip_at_15pct_inr:,}/mo</code>"
-            "</blockquote>\n"
+            "\n"
             f"<i>{esc(g.note)}</i>"
         )
         await update.effective_message.reply_text(msg, parse_mode=ParseMode.HTML)
@@ -75,9 +75,9 @@ def build_pro_tools_handlers(session_factory: Callable[[], Session]):
                 "🧪 <b>Pre-Trade What-If Simulator</b>\n"
                 "<i>Previews risk &amp; Indian tax impact before you place a trade manually.</i>\n"
                 f"{DIVIDER}\n"
-                "<blockquote>Usage:\n"
+                "Usage:\n"
                 "• <code>/simulate BUY NVDA 500</code> ($500 buy)\n"
-                "• <code>/simulate SELL AAPL 400</code> ($400 trim)</blockquote>",
+                "• <code>/simulate SELL AAPL 400</code> ($400 trim)",
                 parse_mode=ParseMode.HTML,
             )
             return
@@ -99,12 +99,12 @@ def build_pro_tools_handlers(session_factory: Callable[[], Session]):
             f"🧪 <b>Trade Simulation: {sim.side} {sim.ticker} (${sim.amount_or_qty:,.2f})</b>\n"
             "<i>Previews post-trade weight, concentration &amp; FIFO tax-lot status.</i>\n"
             f"{DIVIDER}\n"
-            "<blockquote>"
+            ""
             f"• <b>Current Position:</b> <code>${sim.current_mv_usd:,.2f}</code>\n"
             f"• <b>Projected Weight:</b> <code>{sim.projected_weight_pct}%</code> ({status_badge})\n"
             f"• <b>Risk Check:</b> {esc(sim.risk_note)}\n"
             f"• <b>India Tax Lens:</b> {esc(sim.tax_note)}"
-            "</blockquote>\n"
+            "\n"
             "<i>Simulation only — no trade was placed.</i>"
         )
         await update.effective_message.reply_text(msg, parse_mode=ParseMode.HTML)
@@ -114,14 +114,14 @@ def build_pro_tools_handlers(session_factory: Callable[[], Session]):
             rep = scan_tax_loss_harvesting(db)
 
         if not rep.candidates:
-            body = "<blockquote>✅ No significant unrealized losses (&gt;$25) found to harvest.</blockquote>"
+            body = "✅ No significant unrealized losses (&gt;$25) found to harvest."
         else:
             rows = [
                 f"🔴 <b>{c.ticker}</b>: Loss <code>-${c.unrealised_loss_usd:,.2f}</code> "
                 f"(<code>-₹{c.unrealised_loss_inr:,}</code>) · MV <code>${c.market_value_usd:,.2f}</code>"
                 for c in rep.candidates
             ]
-            body = "<blockquote>" + "\n".join(rows) + "</blockquote>"
+            body = "" + "\n".join(rows) + ""
 
         msg = (
             f"🧾 <b>Tax-Loss Harvesting Scanner</b>\n"
@@ -143,11 +143,11 @@ def build_pro_tools_handlers(session_factory: Callable[[], Session]):
             f"🏛️ <b>US Estate Tax Radar ($60,000 Limit)</b>\n"
             "<i>Tracks your US-situs holdings against the $60k Non-Resident Alien estate tax threshold.</i>\n"
             f"{DIVIDER}\n"
-            "<blockquote>"
+            ""
             f"• <b>US-Situs Exposure:</b> <code>${rep.us_situs_value_usd:,.2f}</code> / <code>$60,000</code>\n"
             f"• <b>Limit Used:</b> <code>{progress_bar(rep.used_pct, 10)}</code> <code>{rep.used_pct}%</code>  ({badge})\n"
             f"• <b>Safe Headroom:</b> <code>${rep.headroom_usd:,.2f}</code>"
-            "</blockquote>\n\n"
+            "\n\n"
             f"💡 {esc(rep.guidance)}"
         )
         await update.effective_message.reply_text(msg, parse_mode=ParseMode.HTML)
@@ -209,14 +209,14 @@ def build_pro_tools_handlers(session_factory: Callable[[], Session]):
                 pass
 
         e_block = (
-            "<blockquote>" + "\n".join(earnings_lines[:8]) + "</blockquote>"
+            "" + "\n".join(earnings_lines[:8]) + ""
             if earnings_lines
-            else "<blockquote>No held-stock earnings scheduled in the next 35 days.</blockquote>"
+            else "No held-stock earnings scheduled in the next 35 days."
         )
         t_block = (
-            "<blockquote>" + "\n".join(target_hits) + "</blockquote>"
+            "" + "\n".join(target_hits) + ""
             if target_hits
-            else "<blockquote>No watchlist price targets triggered yet.</blockquote>"
+            else "No watchlist price targets triggered yet."
         )
         msg = (
             f"📅 <b>Earnings Calendar &amp; Price Targets</b>\n"
@@ -235,10 +235,10 @@ def build_pro_tools_handlers(session_factory: Callable[[], Session]):
             f"✅ <b>Historical Splits Confirmed</b>\n"
             "<i>Applies verified splits (NVDA 10:1, GSAT 1:15 rev, TQQQ 2:1, USD 2x 2:1) &amp; clears matched mismatches.</i>\n"
             f"{DIVIDER}\n"
-            "<blockquote>"
+            ""
             f"• Confirmed splits added: <code>{res['confirmed_added']}</code>\n"
             f"• Ledger mismatch issues resolved: <code>{res['resolved_issues']}</code>"
-            "</blockquote>\n"
+            "\n"
             "Check /portfolio or /data_status to see your clean reconciliation!"
         )
         buttons = InlineKeyboardMarkup(
@@ -254,7 +254,7 @@ def build_pro_tools_handlers(session_factory: Callable[[], Session]):
                 f"📝 <b>Update Investor Profile</b>\n"
                 "<i>Saves missing profile details (like LRS or losses) so tax &amp; goal engines stay accurate.</i>\n"
                 f"{DIVIDER}\n"
-                f"<blockquote>{keys_help}</blockquote>\n"
+                f"{keys_help}\n"
                 "Example: <code>/set_profile carried_forward_capital_losses 0</code>",
                 parse_mode=ParseMode.HTML,
             )
@@ -319,7 +319,7 @@ def build_pro_tools_handlers(session_factory: Callable[[], Session]):
                 f"📓 <b>Decision Journal</b>\n"
                 "<i>Logs why you bought/sold a stock so Agent 7 can score discipline vs FOMO.</i>\n"
                 f"{DIVIDER}\n"
-                "<blockquote>" + ("\n".join(lines) or "No entries yet.") + "</blockquote>\n"
+                "" + ("\n".join(lines) or "No entries yet.") + "\n"
                 "Add one: <code>/journal NVDA Adding on pullback for AI data center moat</code>",
                 parse_mode=ParseMode.HTML,
             )
@@ -337,7 +337,7 @@ def build_pro_tools_handlers(session_factory: Callable[[], Session]):
             )
             db.commit()
         await update.effective_message.reply_text(
-            f"✅ Logged in Decision Journal for <b>{esc(ticker)}</b>:\n<blockquote>{esc(note)}</blockquote>",
+            f"✅ Logged in Decision Journal for <b>{esc(ticker)}</b>:\n{esc(note)}",
             parse_mode=ParseMode.HTML,
         )
 
@@ -352,10 +352,10 @@ def build_pro_tools_handlers(session_factory: Callable[[], Session]):
             f"🇮🇳 <b>Indian Mutual Fund AMFI Reprice</b>\n"
             "<i>Updates your Indian MF values automatically from official daily AMFI NAVs.</i>\n"
             f"{DIVIDER}\n"
-            "<blockquote>"
+            ""
             f"• Funds repriced: <code>{res['updated']}</code>\n"
             f"• Updated MF Total: <code>₹{res['total_value_inr']}</code>"
-            "</blockquote>"
+            ""
         )
         await update.effective_message.reply_text(msg, parse_mode=ParseMode.HTML)
 

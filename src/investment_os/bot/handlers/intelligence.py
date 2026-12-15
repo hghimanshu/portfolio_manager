@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import re
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ParseMode
+from telegram.constants import ChatAction, ParseMode
 from telegram.ext import ContextTypes
 
 from investment_os.agents.specialists import (
@@ -20,7 +21,19 @@ from investment_os.agents.specialists import (
     UsMarketIntelAgent,
     run_all_agents,
 )
-from investment_os.bot.formatting import DIVIDER, llm_to_html, pnl_badge, progress_bar
+from investment_os.bot.formatting import (
+    BTN_ASK_AI,
+    BTN_INSIGHTS,
+    BTN_PORTFOLIO,
+    BTN_TAX,
+    DIVIDER,
+    MAIN_MENU_KEYBOARD,
+    insight_callout,
+    llm_to_html,
+    pnl_badge,
+    progress_bar,
+    section,
+)
 from investment_os.bot.memory import ConversationMemory
 from investment_os.core.config import get_settings
 from investment_os.db.models import (
@@ -131,44 +144,43 @@ def build_intelligence_handlers(
 
         if xirr.status == "PROVISIONAL" and xirr.xirr_pct is not None:
             xirr_icon = "📈" if xirr.xirr_pct >= 0 else "📉"
-            xirr_block = (
-                f"{xirr_icon} <b>XIRR (Provisional):</b> <code>{xirr.xirr_pct:+.2f}% p.a.</code>\n"
-                f"<i>{_esc(xirr.note)}</i>"
-            )
+            xirr_block = f"{xirr_icon} <b>Annualised Return (Est.):</b> <code>{xirr.xirr_pct:+.2f}% p.a.</code>"
         else:
-            xirr_block = "📈 <b>XIRR:</b> <code>UNAVAILABLE</code>"
+            xirr_block = "📈 <b>Annualised Return:</b> <i>Needs full cash-flow history</i>"
 
-        mismatches = [r.ticker for r in summary.reconciliation if r.status == "MISMATCH"]
-        health_line = (
-            f"⚠️ <i>{len(mismatches)} split-affected ({', '.join(mismatches)}) · {summary.open_issues_count} open issues</i>"
-            if mismatches or summary.open_issues_count
-            else "✅ <i>All ledger records reconciled cleanly.</i>"
-        )
+        # Plain-English insight instead of raw debug counters
+        win_count = sum(1 for h in holdings if (h.unrealised_pnl_usd or 0) > 0)
+        loss_count = sum(1 for h in holdings if (h.unrealised_pnl_usd or 0) < 0)
+        best = with_pnl[0] if with_pnl else None
+        worst = with_pnl[-1] if with_pnl else None
+        insight_parts = [f"<b>{win_count}</b> of your <b>{len(holdings)}</b> US positions are in profit ({loss_count} in loss)."]
+        if best and worst and best.ticker != worst.ticker:
+            insight_parts.append(
+                f"<b>{best.ticker}</b> (<code>${best.unrealised_pnl_usd:+,.0f}</code>) is your biggest winner, "
+                f"while <b>{worst.ticker}</b> (<code>${worst.unrealised_pnl_usd:+,.0f}</code>) is the main drag."
+            )
 
         msg = (
-            f"📊 <b>Portfolio Dashboard</b>  •  <code>{summary.snapshot_date}</code>\n"
+            f"📊 <b>US Portfolio</b>  ·  <code>{summary.snapshot_date}</code>\n"
             f"{DIVIDER}\n"
-            "<blockquote>"
             f"💵 <b>Market Value:</b> <code>${total_mv:,.2f}</code>\n"
             f"{inr_line}"
             f"🏦 <b>Invested:</b> <code>${total_inv:,.2f}</code>\n"
             f"✨ <b>Unrealised P&amp;L:</b> {pnl_badge(total_pnl)} (<code>{pnl_pct:+.1f}%</code>)\n"
-            f"{xirr_block}"
-            "</blockquote>"
+            f"{xirr_block}\n"
             f"{goal_line}\n"
-            f"🏆 <b>Leaders:</b> {top_winners or '—'}\n"
-            f"🔻 <b>Laggards:</b> {top_losers or '—'}\n"
-            f"{DIVIDER}\n"
-            f"{health_line}"
+            f"🏆 <b>Top Gainers:</b> {top_winners or '—'}\n"
+            f"🔻 <b>Biggest Drags:</b> {top_losers or '—'}\n\n"
+            f"{insight_callout(' '.join(insight_parts))}"
         )
         buttons = InlineKeyboardMarkup(
             [
                 [
                     InlineKeyboardButton("💼 Holdings", callback_data="nav:holdings"),
-                    InlineKeyboardButton("🧩 Diversification", callback_data="nav:diversification"),
+                    InlineKeyboardButton("🌐 All Assets (INR)", callback_data="nav:assets"),
                 ],
                 [
-                    InlineKeyboardButton("🛡️ Risk", callback_data="nav:risk"),
+                    InlineKeyboardButton("💡 Insights & Risk", callback_data="nav:insights"),
                     InlineKeyboardButton("🔭 Discover Ideas", callback_data="nav:discover"),
                 ],
             ]
@@ -196,33 +208,46 @@ def build_intelligence_handlers(
                 (h.market_value_usd for h in holdings if h.market_value_usd is not None),
                 Decimal(0),
             )
+            lev_mv = Decimal(0)
             for h in holdings:
                 sec = secs.get(h.ticker)
                 mv = h.market_value_usd or Decimal(0)
                 w_pct = ((mv / total_mv) * Decimal(100)).quantize(Decimal("0.1")) if total_mv > 0 else Decimal(0)
                 line = (
                     f"<b>{h.ticker}</b> <code>{progress_bar(w_pct, 8)}</code> <code>{w_pct:>4}%</code>\n"
-                    f"   💵 <code>${mv:,.2f}</code>  |  {pnl_badge(h.unrealised_pnl_usd)}"
+                    f"   💵 <code>${mv:,.2f}</code>  ·  {pnl_badge(h.unrealised_pnl_usd)}"
                 )
                 if sec and sec.is_leveraged:
+                    lev_mv += mv
                     lev_lines.append(line + "  ⚡")
                 elif sec and sec.asset_class == AssetClass.ETF:
                     etf_lines.append(line)
                 else:
                     stock_lines.append(line)
 
+        top3_pct = (
+            (sum((h.market_value_usd or Decimal(0) for h in holdings[:3]), Decimal(0)) / total_mv) * Decimal(100)
+            if total_mv > 0
+            else Decimal(0)
+        ).quantize(Decimal("0.1"))
+        lev_pct = ((lev_mv / total_mv) * Decimal(100)).quantize(Decimal("0.1")) if total_mv > 0 else Decimal(0)
+        takeaway = f"Your top 3 positions make up <b>{top3_pct}%</b> of your US portfolio."
+        if lev_pct > 0:
+            takeaway += f" Leveraged ETFs are <b>{lev_pct}%</b> — watch volatility closely."
+
         msg = (
-            f"💼 <b>Your Holdings</b>  •  <code>${total_mv:,.2f}</code>\n"
+            f"💼 <b>Your US Holdings</b>  ·  <code>${total_mv:,.2f}</code>\n"
             f"{DIVIDER}\n"
-            "📈 <b>US Stocks</b>\n<blockquote>" + ("\n".join(stock_lines) or "None") + "</blockquote>\n"
-            "🪙 <b>Commodity &amp; Sector ETFs</b>\n<blockquote>" + ("\n".join(etf_lines) or "None") + "</blockquote>\n"
-            "⚡ <b>Leveraged ETFs (2x/3x)</b>\n<blockquote>" + ("\n".join(lev_lines) or "None") + "</blockquote>"
+            f"{section('📈 Individual Stocks', stock_lines or ['None'])}\n\n"
+            f"{section('🪙 Commodity &amp; Sector ETFs', etf_lines or ['None'])}\n\n"
+            f"{section('⚡ Leveraged ETFs (2x/3x)', lev_lines or ['None'])}\n\n"
+            f"{insight_callout(takeaway)}"
         )
         buttons = InlineKeyboardMarkup(
             [
                 [
                     InlineKeyboardButton("🧩 Diversification", callback_data="nav:diversification"),
-                    InlineKeyboardButton("🛡️ Risk", callback_data="nav:risk"),
+                    InlineKeyboardButton("🛡️ Risk Radar", callback_data="nav:risk"),
                 ]
             ]
         )
@@ -235,14 +260,12 @@ def build_intelligence_handlers(
         settings = get_settings()
         with session_factory() as db:
             res = await sync_phase1_market_data(db, settings)
-        err_line = f"\n⚠️ {_esc('; '.join(res['errors'][:2]))}" if res["errors"] else "\n✅ Clean sync"
+        err_line = f"\n⚠️ {_esc('; '.join(res['errors'][:2]))}" if res["errors"] else "\n✅ All feeds healthy"
         msg = (
             f"🔄 <b>Live Market Sync Complete</b>\n{DIVIDER}\n"
-            "<blockquote>"
-            f"• Tickers synced: <code>{res['tickers_checked']}</code>\n"
-            f"• New quotes: <code>{res['quotes_saved']}</code>  |  Articles: <code>{res['news_saved']}</code>\n"
+            f"• Tickers checked: <code>{res['tickers_checked']}</code>\n"
+            f"• Quotes saved: <code>{res['quotes_saved']}</code>  ·  News: <code>{res['news_saved']}</code>\n"
             f"• USD/INR FX updated: <code>{res['fx_saved']}</code>{err_line}"
-            "</blockquote>"
         )
         buttons = InlineKeyboardMarkup(
             [
@@ -280,9 +303,9 @@ def build_intelligence_handlers(
             else "💱 <b>USD / INR:</b> <i>Not synced yet</i>"
         )
         macro_block = (
-            "\n\n<b>US Macro (FRED):</b>\n<blockquote>"
+            "\n\n<b>US Macro (FRED):</b>\n"
             + "\n".join(f"• {_esc(m.headline)}" for m in macros)
-            + "</blockquote>"
+            + ""
             if macros
             else ""
         )
@@ -291,9 +314,9 @@ def build_intelligence_handlers(
             for t in sorted(seen.keys())
         ]
         quotes_block = (
-            "<blockquote>" + "\n".join(quote_rows) + "</blockquote>"
+            "" + "\n".join(quote_rows) + ""
             if quote_rows
-            else "<blockquote><i>No live quotes cached yet. Tap Sync below.</i></blockquote>"
+            else "<i>No live quotes cached yet. Tap Sync below.</i>"
         )
         msg = f"🌎 <b>US Market Pulse</b>\n{DIVIDER}\n{fx_card}{macro_block}\n\n<b>Latest Verified Quotes:</b>\n{quotes_block}"
         buttons = InlineKeyboardMarkup(
@@ -307,8 +330,8 @@ def build_intelligence_handlers(
         if not recs:
             msg = (
                 f"🎯 <b>Actionable Opportunities</b>\n{DIVIDER}\n"
-                "<blockquote>No formal BUY/SELL/TRIM signals published yet.\n"
-                "Tap below to scout fresh US stock ideas for your watchlist!</blockquote>"
+                "No formal BUY/SELL/TRIM signals published yet.\n"
+                "Tap below to scout fresh US stock ideas for your watchlist!"
             )
             buttons = InlineKeyboardMarkup(
                 [[InlineKeyboardButton("🔭 Scout Stock Ideas (/discover)", callback_data="nav:discover")]]
@@ -316,8 +339,8 @@ def build_intelligence_handlers(
             await update.effective_message.reply_text(msg, parse_mode=ParseMode.HTML, reply_markup=buttons)
             return
         cards = [
-            f"<blockquote>⭐ <b>{r.action.value}: {r.ticker}</b> @ <code>${r.verified_price_usd}</code> ({r.confidence})\n"
-            f"<i>{_esc(r.entry_exit_conditions[:120])}</i></blockquote>"
+            f"⭐ <b>{r.action.value}: {r.ticker}</b> @ <code>${r.verified_price_usd}</code> ({r.confidence})\n"
+            f"<i>{_esc(r.entry_exit_conditions[:120])}</i>"
             for r in recs
         ]
         await update.effective_message.reply_text(
@@ -331,8 +354,8 @@ def build_intelligence_handlers(
         if not items:
             msg = (
                 f"👀 <b>Your Watchlist</b>\n{DIVIDER}\n"
-                "<blockquote>Empty right now! Tap below and I'll scout 3 vetted US stocks "
-                "with <b>1-tap Add</b> buttons.</blockquote>"
+                "Empty right now! Tap below and I'll scout 3 vetted US stocks "
+                "with <b>1-tap Add</b> buttons."
             )
             buttons = InlineKeyboardMarkup(
                 [[InlineKeyboardButton("🔭 Discover Stock Ideas", callback_data="nav:discover")]]
@@ -346,8 +369,8 @@ def build_intelligence_handlers(
         for item in items:
             tgt = f"<code>${item.target_buy_price_usd:,.2f}</code>" if item.target_buy_price_usd else "Open"
             cards.append(
-                f"<blockquote>⭐ <b>{item.ticker}</b>  •  Target: {tgt}\n"
-                f"<i>{_esc(item.rationale)}</i></blockquote>"
+                f"⭐ <b>{item.ticker}</b>  •  Target: {tgt}\n"
+                f"<i>{_esc(item.rationale)}</i>"
             )
             row_btns.append(InlineKeyboardButton(f"🗑️ {item.ticker}", callback_data=f"watch:del:{item.ticker}"))
             if len(row_btns) == 2:
@@ -468,11 +491,11 @@ def build_intelligence_handlers(
             why = _esc(idea.get("why", ""))
             risk_txt = _esc(idea.get("risk", ""))
             cards.append(
-                f"<blockquote>⭐ <b>{ticker}</b> — {name}\n"
+                f"⭐ <b>{ticker}</b> — {name}\n"
                 f"💵 <code>{price_str}</code>  •  🏷️ <i>{sector}</i>\n"
                 f"{fund_line}"
                 f"✅ {why}\n"
-                f"⚠️ {risk_txt}</blockquote>"
+                f"⚠️ {risk_txt}"
             )
             watch_btns.append(InlineKeyboardButton(f"➕ Watch {ticker}", callback_data=f"watch:add:{ticker}"))
             if len(cards) == 3:
@@ -562,26 +585,96 @@ def build_intelligence_handlers(
             db.commit()
         await update.effective_message.reply_text(f"🗑️ Removed <b>{ticker}</b> from watchlist.", parse_mode=ParseMode.HTML)
 
+    async def insights_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Plain-English Wealth, Risk & Action Insights hub (powers 💡 Insights & Risk menu button)."""
+        with session_factory() as db:
+            ma = evaluate_multi_asset_allocation(db)
+            risk = evaluate_portfolio_risk(db)
+            div = evaluate_diversification(db)
+            harvest = scan_tax_loss_harvesting(db)
+
+        if not risk.snapshot_available:
+            await update.effective_message.reply_text(
+                "💡 <b>Insights &amp; Risk</b>\n"
+                f"{DIVIDER}\n"
+                "Upload your INDmoney Holdings <code>.xlsx</code> file to unlock personalized wealth &amp; risk insights.",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        insights: list[str] = [
+            (
+                f"• <b>Global Split:</b> Total tracked net worth is <code>₹{ma.total_net_worth_inr:,}</code> "
+                f"(<code>{ma.usd_exposure_pct}%</code> US / <code>{ma.inr_exposure_pct}%</code> India)."
+            ),
+            (
+                f"• <b>Real Diversification:</b> Your <code>{div.positions_count}</code> US tickers behave like "
+                f"<code>~{div.effective_positions_n}</code> independent bets ({_esc(div.diversification_verdict)})."
+            ),
+        ]
+        if risk.leveraged_exposure_pct > 0:
+            insights.append(
+                f"• <b>Leverage Check:</b> <code>{risk.leveraged_exposure_pct}%</code> sits in 2x/3x ETFs "
+                f"({', '.join(risk.leveraged_tickers)}), pushing your real market exposure to "
+                f"<code>{div.total_leverage_multiplier}x</code>."
+            )
+        if harvest.candidates:
+            top_c = harvest.candidates[0]
+            insights.append(
+                f"• <b>Tax-Loss Opportunity:</b> <code>${harvest.total_harvestable_loss_usd:,.0f}</code> "
+                f"(<code>₹{harvest.total_harvestable_loss_inr:,.0f}</code>) in unrealised losses "
+                f"(led by <b>{top_c.ticker}</b>) could offset Indian capital gains if you ever book profits."
+            )
+
+        msg = (
+            f"💡 <b>Portfolio Insights &amp; Risk</b>\n"
+            f"{DIVIDER}\n"
+            + "\n\n".join(insights)
+            + "\n\n<i>Tap a tool below to go deeper, or just type any question in chat.</i>"
+        )
+        buttons = InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton("🧩 Diversification", callback_data="nav:diversification"),
+                    InlineKeyboardButton("🛡️ Risk Radar", callback_data="nav:risk"),
+                ],
+                [
+                    InlineKeyboardButton("✂️ Tax-Loss Harvest", callback_data="nav:tax_harvest"),
+                    InlineKeyboardButton("🧠 9-Agent Review", callback_data="nav:review"),
+                ],
+            ]
+        )
+        await update.effective_message.reply_text(msg, parse_mode=ParseMode.HTML, reply_markup=buttons)
+
     async def risk_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         with session_factory() as db:
             report = evaluate_portfolio_risk(db)
         if not report.snapshot_available:
             await update.effective_message.reply_text(
-                "🛡️ <b>Risk Report:</b> No holdings snapshot loaded.", parse_mode=ParseMode.HTML
+                "🛡️ <b>Risk Radar:</b> No holdings snapshot loaded yet.", parse_mode=ParseMode.HTML
             )
             return
         lg_pct = report.largest_position_pct or Decimal(0)
         lev_pct = report.leveraged_exposure_pct
         warn_lines = [f"• <b>[{w.severity}]</b> {_esc(w.message)}" for w in report.warnings]
-        warn_block = "<blockquote>" + ("\n".join(warn_lines) or "✅ No active risk warnings.") + "</blockquote>"
+
+        takeaway = (
+            f"Your single-stock sizing is well within the 25% guardrail (top holding <b>{report.largest_position_ticker}</b> is {lg_pct}%)."
+            if lg_pct <= Decimal(25)
+            else f"<b>{report.largest_position_ticker}</b> ({lg_pct}%) exceeds the 25% single-position limit — consider trimming on rallies."
+        )
+        if lev_pct >= Decimal(10):
+            takeaway += f" Watch your <b>{lev_pct}%</b> leveraged ETF sleeve ({', '.join(report.leveraged_tickers)}) — a 10% Nasdaq drop hits it ~25–30% harder."
+
         msg = (
-            f"🛡️ <b>Portfolio Risk Radar</b>  •  <code>${report.total_value_usd:,.2f}</code>\n"
+            f"🛡️ <b>Portfolio Risk Radar</b>  ·  <code>${report.total_value_usd:,.2f}</code>\n"
             f"{DIVIDER}\n"
             f"📌 <b>Largest Position ({report.largest_position_ticker}):</b>\n"
-            f"<code>{progress_bar(lg_pct, 10)}</code> <code>{lg_pct}%</code> <i>(limit 25%)</i>\n\n"
+            f"<code>{progress_bar(lg_pct, 10)}</code> <code>{lg_pct}%</code> <i>(healthy limit: 25%)</i>\n\n"
             f"⚡ <b>Leveraged ETFs ({', '.join(report.leveraged_tickers) or 'none'}):</b>\n"
             f"<code>{progress_bar(lev_pct, 10)}</code> <code>{lev_pct}%</code>\n\n"
-            f"<b>Active Risk Alerts:</b>\n{warn_block}"
+            f"{section('⚠️ Active Watchouts', warn_lines or ['✅ No active risk warnings.'])}\n\n"
+            f"{insight_callout(takeaway)}"
         )
         buttons = InlineKeyboardMarkup(
             [[InlineKeyboardButton("🧩 View Diversification & Correlation", callback_data="nav:diversification")]]
@@ -600,7 +693,7 @@ def build_intelligence_handlers(
             return
         cluster_cards = [
             f"<b>{_esc(c.cluster_name)}</b>\n"
-            f"<code>{progress_bar(c.raw_weight_pct, 10)}</code> <code>{c.raw_weight_pct}%</code> → <code>{c.leverage_adjusted_pct}%</code>\n"
+            f"<code>{progress_bar(c.raw_weight_pct, 10)}</code> <code>{c.raw_weight_pct}%</code> → <code>{c.leverage_adjusted_pct}%</code> <i>(leveraged)</i>\n"
             f"<i>{' · '.join(c.tickers)}</i>"
             for c in rep.clusters
         ]
@@ -611,23 +704,21 @@ def build_intelligence_handlers(
                 f"• <b>{p.ticker_a} ↔ {p.ticker_b}:</b> <code>r = {p.pearson_r:+}</code> ({p.overlapping_days}d)"
                 for p in stat.highest_correlations[:3]
             ]
-            stat_block = "\n\n📐 <b>Statistical Pairwise Correlation</b>\n<blockquote>" + "\n".join(corr_lines) + "</blockquote>"
+            stat_block = f"\n\n{section('📐 Most Correlated Pairs', corr_lines)}"
+
+        plain_summary = (
+            f"You hold <b>{rep.positions_count}</b> tickers, which act like <b>~{rep.effective_positions_n}</b> independent bets. "
+            f"Your top 3 positions account for <b>{rep.top_3_pct}%</b> of the portfolio, and leveraged ETFs push your effective market exposure to <b>{rep.total_leverage_multiplier}x</b>."
+        )
 
         msg = (
-            f"🧩 <b>Diversification &amp; Correlation</b>\n"
+            f"🧩 <b>Diversification &amp; Overlap</b>\n"
             f"🏷️ <i>{_esc(rep.diversification_verdict)}</i>\n"
             f"{DIVIDER}\n"
-            "<blockquote>"
-            f"• <b>Positions:</b> <code>{rep.positions_count}</code>  |  <b>Effective N:</b> <code>{rep.effective_positions_n}</code>\n"
-            f"• <b>HHI:</b> <code>{rep.hhi_index}</code>  |  <b>Leverage:</b> <code>{rep.total_leverage_multiplier}x</code>\n"
-            f"• <b>Top 1 / 3 / 5:</b> <code>{rep.top_1_pct}%</code> / <code>{rep.top_3_pct}%</code> / <code>{rep.top_5_pct}%</code>"
-            "</blockquote>\n\n"
-            "📊 <b>Theme Clusters (Raw → Leveraged)</b>\n"
-            + "\n\n".join(cluster_cards)
-            + stat_block
-            + "\n\n🔗 <b>Hidden Overlap</b>\n<blockquote>"
-            + "\n".join(note_lines)
-            + "</blockquote>"
+            f"{insight_callout(plain_summary)}\n\n"
+            f"{section('📊 Theme Exposure (Actual → Leverage-Adjusted)', ['\n\n'.join(cluster_cards)])}"
+            f"{stat_block}\n\n"
+            f"{section('🔗 Hidden Overlap', note_lines or ['No major overlap detected.'])}"
         )
         buttons = InlineKeyboardMarkup(
             [[InlineKeyboardButton("🔭 Scout Diversifying Stocks", callback_data="nav:discover")]]
@@ -643,53 +734,78 @@ def build_intelligence_handlers(
                 .order_by(DataImport.imported_at.desc())
                 .first()
             )
-        gaps = "\n".join(f"☐ {_esc(g)}" for g in res.data_gaps) or "✅ All core fields confirmed"
+        fy = _esc(res.payload.get("financial_year", "FY2026-27"))
+        regime = _esc(res.payload.get("tax_regime", "New Tax Regime"))
+
         imported_block = ""
+        takeaway = (
+            "Upload your INDmoney US Tax Report <code>.xlsx</code> here so I can track your exact US dividends, "
+            "Form 67 Foreign Tax Credit, and Schedule FA foreign assets."
+        )
         if latest_tax_imp and latest_tax_imp.reconciliation_summary:
             tr = latest_tax_imp.reconciliation_summary
-            imported_block = (
-                f"\n\n📄 <b>Imported Tax Report ({_esc(tr.get('tax_year', 'FY'))}):</b>\n"
-                "<blockquote>"
-                f"• <b>US Dividends:</b> <code>${tr.get('dividend_total_usd', '0')}</code> (<code>₹{tr.get('dividend_total_inr', '0')}</code>)\n"
-                f"• <b>US Tax Withheld (Form 67 FTC):</b> <code>${tr.get('us_tax_withheld_usd', '0')}</code> (<code>₹{tr.get('us_tax_withheld_inr', '0')}</code>)\n"
-                f"• <b>Realised Cap Gains:</b> ST <code>₹{tr.get('capital_gain_st_inr', '0')}</code> | LT <code>₹{tr.get('capital_gain_lt_inr', '0')}</code>\n"
-                f"• <b>Schedule FA:</b> <code>{len(tr.get('fa_a2_accounts', []))}</code> custodial acct (A2) | <code>{tr.get('fa_a3_lot_count', 0)}</code> equity lots (A3)"
-                "</blockquote>"
+            tr_year = _esc(tr.get("tax_year", fy))
+            div_usd = tr.get("dividend_total_usd", "0")
+            div_inr = tr.get("dividend_total_inr", "0")
+            ftc_usd = tr.get("us_tax_withheld_usd", "0")
+            ftc_inr = tr.get("us_tax_withheld_inr", "0")
+            st_inr = tr.get("capital_gain_st_inr", "0")
+            lt_inr = tr.get("capital_gain_lt_inr", "0")
+            a2_cnt = len(tr.get("fa_a2_accounts", []))
+            a3_cnt = tr.get("fa_a3_lot_count", 0)
+            imported_lines = [
+                f"• <b>US Dividends:</b> <code>${div_usd}</code> (<code>₹{div_inr}</code>)",
+                f"• <b>US Tax Withheld (Form 67 Credit):</b> <code>${ftc_usd}</code> (<code>₹{ftc_inr}</code>)",
+                f"• <b>Realised Cap Gains:</b> ST <code>₹{st_inr}</code> · LT <code>₹{lt_inr}</code>",
+                f"• <b>Schedule FA:</b> <code>{a2_cnt}</code> US broker account · <code>{a3_cnt}</code> equity lots",
+            ]
+            imported_block = "\n\n" + section(f"📄 Imported US Tax Report ({tr_year})", imported_lines)
+            takeaway = (
+                f"You paid <b>₹{ftc_inr}</b> in US dividend tax — file <b>Form 67</b> before ITR-2 to claim it back as Foreign Tax Credit, "
+                "and report your Alpaca account + holdings in <b>Schedule FA</b> before Jul 31."
             )
+
+        clean_gaps = [
+            f"• {_esc(g.replace('Profile field ', '').replace(' is not yet confirmed.', ' not set (use /set_profile)'))}"
+            for g in res.data_gaps[:4]
+        ]
+
         msg = (
-            f"🧾 <b>India–US Tax Radar ({_esc(res.payload.get('financial_year'))})</b>\n"
+            f"🧾 <b>India–US Tax Summary ({fy})</b>\n"
             f"{DIVIDER}\n"
-            "<blockquote>"
-            f"• <b>Regime:</b> {_esc(res.payload.get('tax_regime'))}\n"
-            f"• <b>Versioned Rules:</b> <code>{len(res.payload.get('rule_sources', []))}</code> loaded\n"
-            f"• <b>FX Basis:</b> SBI TTBR (Rule 115)\n"
-            f"• <b>CA Review:</b> {'Recommended ✅' if res.payload.get('ca_review_recommended') else 'Optional'}"
-            "</blockquote>"
+            f"• <b>Tax Regime:</b> {regime}  ·  <b>FX Basis:</b> SBI TTBR\n"
+            f"• <b>CA Sign-Off:</b> Recommended before final ITR filing"
             f"{imported_block}\n\n"
-            f"<b>Action Checklist:</b>\n<blockquote>{gaps}</blockquote>"
+            f"{insight_callout(takeaway)}\n\n"
+            f"{section('📋 Still Needed For Full Filing', clean_gaps or ['✅ All key profile details confirmed!'])}"
         )
         buttons = InlineKeyboardMarkup(
-            [[InlineKeyboardButton("📅 View Tax Calendar", callback_data="nav:tax_calendar")]]
+            [
+                [
+                    InlineKeyboardButton("📅 Tax Calendar", callback_data="nav:tax_calendar"),
+                    InlineKeyboardButton("✂️ Tax-Loss Harvest", callback_data="nav:tax_harvest"),
+                ]
+            ]
         )
         await update.effective_message.reply_text(msg, parse_mode=ParseMode.HTML, reply_markup=buttons)
 
     async def tax_calendar_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         msg = (
             f"📅 <b>India–US Tax Calendar</b>\n{DIVIDER}\n"
-            "<blockquote>"
             "🗓️ <b>Jun 15</b> — Advance Tax Q1 (15%)\n"
             "🗓️ <b>Sep 15</b> — Advance Tax Q2 (45%)\n"
             "🗓️ <b>Dec 15</b> — Advance Tax Q3 (75%)\n"
             "🗓️ <b>Mar 15</b> — Advance Tax Q4 (100%)\n"
-            "🗓️ <b>Jul 31</b> — ITR-2/3 · Schedule FA/FSI/TR · Form 67"
-            "</blockquote>\n"
-            "📌 <i>Schedule FA follows Calendar Year (Jan–Dec). Confirm exact dates with your CA.</i>"
+            "🗓️ <b>Jul 31</b> — ITR-2/3 · Schedule FA/FSI/TR · Form 67\n\n"
+            f"{insight_callout('Schedule FA follows the Calendar Year (Jan–Dec), not the Indian Financial Year (Apr–Mar). Always file Form 67 before submitting ITR-2.')}"
         )
         await update.effective_message.reply_text(msg, parse_mode=ParseMode.HTML)
 
     async def review_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if getattr(update, "effective_chat", None) and context and getattr(context, "bot", None):
+            await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
         await update.effective_message.reply_text(
-            "🧠 <i>Running all 9 specialist agents &amp; generating your AI Strategist briefing...</i>",
+            "🧠 <i>Running your 9-agent CIO review...</i>",
             parse_mode=ParseMode.HTML,
         )
         with session_factory() as db:
@@ -711,7 +827,7 @@ def build_intelligence_handlers(
             )
 
         holdings_brief = ", ".join(
-            f"{h.ticker} (MV ${h.market_value_usd}, PnL ${h.unrealised_pnl_usd})"
+            f"{h.ticker} (${h.market_value_usd}, PnL ${h.unrealised_pnl_usd})"
             for h in holdings
         )
         clusters_brief = ", ".join(
@@ -723,16 +839,17 @@ def build_intelligence_handlers(
         ai_brief = ""
         llm = build_llm_client(get_settings())
         try:
-            llm_out = llm.generate(
+            llm_out = await asyncio.to_thread(
+                llm.generate,
                 system_prompt=(
-                    "You are the Chief Investment Strategist (Agent 9) advising an aggressive Indian resident "
-                    "investor targeting ₹5 Cr by 2030. Using ONLY the real numbers provided, write 4 short, "
-                    "sharp, engaging investment bullets (under 130 words total):\n"
-                    "1. **Portfolio Pulse:** overall health & provisional XIRR\n"
-                    "2. **What's Working:** top winners & why\n"
-                    "3. **Watch / Risk:** biggest laggards or Tech/Leverage concentration\n"
-                    "4. **This Week's Focus:** 1 concrete research or rebalancing idea\n"
-                    "Do NOT nag about LRS/splits/data-cleaning. Never invent prices or guarantee returns."
+                    "You are the Chief Investment Strategist advising an aggressive Indian resident "
+                    "investor. Using ONLY the real numbers provided, write 4 crisp, plain-English "
+                    "investment takeaways (under 140 words total):\n"
+                    "• **Portfolio Pulse:** overall health & return\n"
+                    "• **What's Working:** top winners & why they matter\n"
+                    "• **Main Risk:** biggest laggards or Tech/Leverage concentration\n"
+                    "• **Next Smart Move:** 1 concrete research or rebalancing idea\n"
+                    "Do NOT use internal jargon or nag about data-cleaning. Never invent prices or guarantee returns."
                 ),
                 user_prompt=(
                     f"Total MV: ${snap.total_value_usd if snap else 'N/A'}, "
@@ -745,21 +862,19 @@ def build_intelligence_handlers(
                 tier="cloud_primary",
             )
             if llm_out.available and llm_out.text:
-                ai_brief = f"💡 <b>AI Chief Strategist Briefing</b> <i>({_esc(llm_out.model)})</i>\n<blockquote>{llm_to_html(llm_out.text)}</blockquote>"
+                ai_brief = llm_to_html(llm_out.text)
         except ProviderError:
             pass
 
         if not ai_brief:
-            ai_brief = "<blockquote><i>AI briefing temporarily unavailable; tap Risk or Portfolio below.</i></blockquote>"
+            ai_brief = "<i>AI Strategist is temporarily busy; tap Insights &amp; Risk below for instant deterministic metrics.</i>"
 
         ok_count = sum(1 for r in results.values() if r.status == "success")
-        open_issues = results["compliance_audit"].payload.get("open_issues", 0)
         msg = (
-            f"🧠 <b>9-Agent Executive Review</b>  •  <code>{ok_count}/9 OK</code>\n"
+            f"🧠 <b>Executive Portfolio Review</b>  ·  <code>{ok_count}/9 agents</code>\n"
             f"{DIVIDER}\n"
             f"{ai_brief}\n\n"
-            f"📋 <i>Housekeeping: {open_issues} open data items in /data_status · "
-            "Advisory only (not a SEBI/SEC advisor).</i>"
+            "<i>Decision-support only · Not a SEBI/SEC registered advisor.</i>"
         )
         buttons = InlineKeyboardMarkup(
             [
@@ -783,14 +898,14 @@ def build_intelligence_handlers(
                 [[InlineKeyboardButton("🔄 Sync Live News", callback_data="nav:sync_market")]]
             )
             await update.effective_message.reply_text(
-                f"📰 <b>Holdings News</b>\n{DIVIDER}\n<blockquote>No articles cached yet. Tap below to fetch live Finnhub news.</blockquote>",
+                f"📰 <b>Holdings News</b>\n{DIVIDER}\nNo articles cached yet. Tap below to fetch live Finnhub news.",
                 parse_mode=ParseMode.HTML,
                 reply_markup=buttons,
             )
             return
         cards = [
-            f"<blockquote><b>[{_esc(ev.ticker or 'MACRO')}]</b> {_esc(ev.headline)}\n"
-            f'🔗 <a href="{_esc(ev.source_url)}">{_esc(ev.source_name)}</a></blockquote>'
+            f"<b>[{_esc(ev.ticker or 'MACRO')}]</b> {_esc(ev.headline)}\n"
+            f'🔗 <a href="{_esc(ev.source_url)}">{_esc(ev.source_name)}</a>'
             for ev in events
         ]
         buttons = InlineKeyboardMarkup(
@@ -808,12 +923,12 @@ def build_intelligence_handlers(
             active = db.query(Alert).filter(Alert.acknowledged_at.is_(None)).limit(8).all()
         if not active:
             await update.effective_message.reply_text(
-                f"🔔 <b>Active Alerts</b>\n{DIVIDER}\n<blockquote>✅ All clear — no urgent alerts right now.</blockquote>",
+                f"🔔 <b>Active Alerts</b>\n{DIVIDER}\n✅ All clear — no urgent alerts right now.",
                 parse_mode=ParseMode.HTML,
             )
             return
         cards = [
-            f"<blockquote>🚨 <b>[{a.severity.value}] {_esc(a.title)}</b>\n<i>{_esc(a.action_required)}</i></blockquote>"
+            f"🚨 <b>[{a.severity.value}] {_esc(a.title)}</b>\n<i>{_esc(a.action_required)}</i>"
             for a in active
         ]
         await update.effective_message.reply_text(
@@ -829,17 +944,76 @@ def build_intelligence_handlers(
             parse_mode=ParseMode.HTML,
         )
 
+    _GREETINGS = {
+        "hi", "hey", "hello", "hola", "namaste", "yo", "sup", "gm",
+        "good morning", "good afternoon", "good evening", "hii", "hiii", "heyy",
+    }
+    _ACKS = {
+        "thanks", "thank you", "thx", "ty", "ok", "okay", "cool", "got it",
+        "nice", "great", "awesome", "sure", "bye", "goodbye", "cya",
+    }
+
     async def ask_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         raw_text = (update.effective_message.text or "").strip()
+
+        # Route persistent 4-button bottom menu taps cleanly
+        if raw_text == BTN_PORTFOLIO:
+            await portfolio_cmd(update, context)
+            return
+        if raw_text == BTN_INSIGHTS:
+            await insights_cmd(update, context)
+            return
+        if raw_text == BTN_TAX:
+            await tax_cmd(update, context)
+            return
+        if raw_text == BTN_ASK_AI:
+            await update.effective_message.reply_text(
+                f"💬 <b>Ask Me Anything</b>\n{DIVIDER}\n"
+                "Just type naturally — no commands needed! Try asking:\n"
+                "• <i>\"Which of my stocks is dragging my returns the most?\"</i>\n"
+                "• <i>\"Walk me through my FY2026-27 Form 67 &amp; Schedule FA steps\"</i>\n"
+                "• <i>\"Should I trim my leveraged ETFs or hold?\"</i>\n"
+                "• <i>\"Compare AAPL vs MSFT in my portfolio\"</i>\n\n"
+                "<i>Tip: I remember our conversation. Send /clear_chat anytime to start fresh.</i>",
+                parse_mode=ParseMode.HTML,
+                reply_markup=MAIN_MENU_KEYBOARD,
+            )
+            return
+
         question = raw_text[4:].strip() if raw_text.lower().startswith("/ask") else raw_text
         if not question:
             await update.effective_message.reply_text(
-                "💬 <b>Ask Investment OS</b>\n"
-                "<blockquote>Just type your question directly (or use <code>/ask ...</code>). "
-                "I remember our ongoing conversation! Use /clear_chat to reset memory.</blockquote>",
+                f"💬 <b>Ask Investment OS</b>\n{DIVIDER}\n"
+                "Just type your question directly in chat — I know your live holdings, Indian MFs, "
+                "risk profile, and imported tax reports.\n\n"
+                "<i>Send /clear_chat anytime to reset our conversation thread.</i>",
                 parse_mode=ParseMode.HTML,
+                reply_markup=MAIN_MENU_KEYBOARD,
             )
             return
+
+        # Handle casual greetings & acknowledgements warmly without dumping portfolio/tax jargon
+        norm = re.sub(r"[!?.🙏👋😊👍]+", "", question.lower()).strip()
+        if norm in _GREETINGS:
+            await update.effective_message.reply_text(
+                "👋 Hey! Good to see you.\n\n"
+                "What would you like to look at today — your <b>portfolio performance</b>, "
+                "<b>risk &amp; diversification</b>, <b>India–US tax filing</b>, or a <b>stock idea</b>?\n\n"
+                "<i>Just ask naturally or tap a button below.</i>",
+                parse_mode=ParseMode.HTML,
+                reply_markup=MAIN_MENU_KEYBOARD,
+            )
+            return
+        if norm in _ACKS:
+            await update.effective_message.reply_text(
+                "👍 Anytime! Let me know whenever you want to check your portfolio, evaluate a stock, or review taxes.",
+                parse_mode=ParseMode.HTML,
+                reply_markup=MAIN_MENU_KEYBOARD,
+            )
+            return
+
+        if getattr(update, "effective_chat", None) and context and getattr(context, "bot", None):
+            await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
 
         user_id = update.effective_user.id if update.effective_user else 0
         quoted_reply = ""
@@ -898,90 +1072,97 @@ def build_intelligence_handlers(
             f"{h.ticker} (₹{h.market_value_usd}, PnL ₹{h.unrealised_pnl_usd})"
             for h in in_holdings
         )
-        tax_str = "; ".join(
-            f"{r.rule_name} [{r.jurisdiction}]: {r.parameters} (Open: {r.unresolved_questions})"
-            for r in tax_rules
-        )
-        missing_profile = [
-            p.field_key for p in profile_rows if p.field_value.get("value") is None and "target_inr" not in p.field_value
-        ]
+        tax_str = "; ".join(f"{r.rule_name} ({r.jurisdiction})" for r in tax_rules)
+        missing_profile = ", ".join(
+            p.field_key.replace("_", " ")
+            for p in profile_rows
+            if p.field_value.get("value") is None and "target_inr" not in p.field_value
+        ) or "None"
         journal_str = "; ".join(j.user_note for j in journals) or "None"
+        warnings_str = "; ".join(w.message for w in risk.warnings) or "None"
+        harvest_tickers = ", ".join(c.ticker for c in harvest.candidates) or "None"
+
         tax_report_str = "None uploaded yet."
         if latest_tax_imp and latest_tax_imp.reconciliation_summary:
             tr = latest_tax_imp.reconciliation_summary
             tax_report_str = (
-                f"Tax Year {tr.get('tax_year')}: Dividends ${tr.get('dividend_total_usd')} (₹{tr.get('dividend_total_inr')}) "
+                f"{tr.get('tax_year')}: US Dividends ${tr.get('dividend_total_usd')} (₹{tr.get('dividend_total_inr')}) "
                 f"across {tr.get('dividend_row_count')} payouts; US Tax Withheld ${tr.get('us_tax_withheld_usd')} "
-                f"(₹{tr.get('us_tax_withheld_inr')}, Form 67 rate {tr.get('form_67_effective_rate')}); "
+                f"(₹{tr.get('us_tax_withheld_inr')}, effective rate {tr.get('form_67_effective_rate')}); "
                 f"Realised Cap Gains ST ₹{tr.get('capital_gain_st_inr')} / LT ₹{tr.get('capital_gain_lt_inr')}; "
-                f"Quarterly Dividends INR={tr.get('quarterly_dividends_inr')}; "
-                f"Schedule FA A2={tr.get('fa_a2_accounts')}, A3={tr.get('fa_a3_lot_count')} lots."
+                f"Schedule FA: {len(tr.get('fa_a2_accounts', []))} custodial account, {tr.get('fa_a3_lot_count')} equity lots."
             )
 
         grounding = (
-            f"Multi-Asset Net Worth: ₹{ma.total_net_worth_inr:,} (USD {ma.usd_exposure_pct}% / INR {ma.inr_exposure_pct}%, FX ₹{ma.usd_inr_rate}/$).\n"
+            f"Combined Net Worth: ₹{ma.total_net_worth_inr:,} ({ma.usd_exposure_pct}% US / {ma.inr_exposure_pct}% India, FX ₹{ma.usd_inr_rate}/$).\n"
             f"US Holdings ({latest_us.snapshot_date if latest_us else 'N/A'}): {us_str or 'None'}.\n"
-            f"India MF Holdings ({latest_in.snapshot_date if latest_in else 'N/A'}): {in_str or 'None'}.\n"
-            f"Provisional US XIRR: {xirr.xirr_pct}% ({xirr.status}).\n"
-            f"Risk & Diversification: Effective N={div.effective_positions_n}, Leverage={div.total_leverage_multiplier}x, "
-            f"Warnings={[w.message for w in risk.warnings]}.\n"
-            f"Harvestable Losses: -${harvest.total_harvestable_loss_usd} (-₹{harvest.total_harvestable_loss_inr}) across {[c.ticker for c in harvest.candidates]}.\n"
-            f"Imported INDmoney US Tax Report: {tax_report_str}\n"
-            f"FY2026-27 Tax Rules: {tax_str}.\n"
-            f"Missing Profile Fields: {missing_profile}.\n"
-            f"Decision Journal: {journal_str}."
+            f"India MFs ({latest_in.snapshot_date if latest_in else 'N/A'}): {in_str or 'None'}.\n"
+            f"Estimated US XIRR: {xirr.xirr_pct}% ({xirr.status}).\n"
+            f"Diversification & Risk: {div.positions_count} positions acting like ~{div.effective_positions_n} independent bets, "
+            f"effective market leverage {div.total_leverage_multiplier}x. Active warnings: {warnings_str}.\n"
+            f"Tax-Loss Harvesting candidates: -${harvest.total_harvestable_loss_usd} (-₹{harvest.total_harvestable_loss_inr}) across {harvest_tickers}.\n"
+            f"Imported US Tax Report: {tax_report_str}\n"
+            f"Loaded FY2026-27 Tax Rules: {tax_str}.\n"
+            f"Unconfirmed profile items: {missing_profile}.\n"
+            f"Recent Decision Journal: {journal_str}."
         )
 
         prior_chat = chat_memory.format_for_prompt(user_id)
         llm = build_llm_client(get_settings())
         try:
-            reply = llm.generate(
+            reply = await asyncio.to_thread(
+                llm.generate,
                 system_prompt=(
-                    "You are Investment OS, an intelligent, conversational Chief Investment Officer & India-US "
-                    "tax research assistant. RULES:\n"
-                    "1. Read the Conversation History carefully and respond DIRECTLY to the user's LATEST message.\n"
-                    "2. NEVER repeat generic portfolio summary bullets you already said in earlier turns!\n"
-                    "3. If the user wants step-by-step help (e.g. preparing India-US tax data before a CA review), "
-                    "engage actively: list the exact 2-3 inputs needed next (e.g. FY2026-27 LRS remittance total, "
-                    "US dividend total, carried-forward losses) and walk them through it interactively.\n"
-                    "4. Never invent prices/tax rates or claim to execute trades. Keep replies crisp (under 160 words)."
+                    "You are Investment OS, a sharp, friendly personal wealth & India-US tax advisor.\n"
+                    "STYLE & RULES:\n"
+                    "1. Answer ONLY what the user actually asked in their LATEST message — in clear, natural, plain English.\n"
+                    "2. Give genuine, actionable insight backed by their real numbers (explain 'so what?', don't dump raw stats).\n"
+                    "3. NEVER recite a generic portfolio/tax summary unless asked, and NEVER repeat points from earlier turns.\n"
+                    "4. NEVER mention internal field names, JSON keys, rule counts, or model names.\n"
+                    "5. Keep replies concise and scannable (under 150 words, short paragraphs or 2-4 crisp bullets).\n"
+                    "6. Never fabricate prices/tax rates or claim to execute trades."
                 ),
                 user_prompt=(
-                    f"=== LIVE PORTFOLIO & TAX CONTEXT ===\n{grounding}\n\n"
+                    f"=== INVESTOR CONTEXT (use only what is relevant to the user's question) ===\n{grounding}\n\n"
                     f"=== CONVERSATION HISTORY ===\n{prior_chat}\n"
                     f"{quoted_reply}\n"
-                    f"=== USER'S LATEST MESSAGE ===\n{question}"
+                    f"=== USER MESSAGE ===\n{question}"
                 ),
                 tier="cloud_primary",
             )
             if reply.available and reply.text:
                 chat_memory.append(user_id, "user", question)
                 chat_memory.append(user_id, "assistant", reply.text)
-                msg = (
-                    f"💬 <b>Investment OS</b>  •  <i>{_esc(reply.model)}</i>\n{DIVIDER}\n"
-                    f"<blockquote>{llm_to_html(reply.text)}</blockquote>\n"
-                    "<i>Reply directly to keep chatting · /clear_chat to reset memory.</i>"
+                await update.effective_message.reply_text(
+                    llm_to_html(reply.text),
+                    parse_mode=ParseMode.HTML,
                 )
-                await update.effective_message.reply_text(msg, parse_mode=ParseMode.HTML)
                 return
         except ProviderError:
             pass
 
+        # Clean fallback when AI provider is temporarily unavailable / rate-limited
         q_low = question.lower()
-        if "tax" in q_low or "lrs" in q_low or "form 67" in q_low:
+        if any(k in q_low for k in ("tax", "lrs", "form 67", "schedule fa", "dividend")):
             await tax_cmd(update, context)
-        elif "risk" in q_low or "concentration" in q_low or "leverag" in q_low:
-            await risk_cmd(update, context)
-        elif "holding" in q_low or "position" in q_low:
+        elif any(k in q_low for k in ("risk", "concentration", "leverag", "diversif")):
+            await insights_cmd(update, context)
+        elif any(k in q_low for k in ("holding", "position", "stock")):
             await holdings_cmd(update, context)
-        elif "buy" in q_low or "sell" in q_low or "opportunit" in q_low or "recommend" in q_low:
-            await opportunities_cmd(update, context)
-        else:
+        elif any(k in q_low for k in ("portfolio", "net worth", "value", "pnl", "return")):
             await portfolio_cmd(update, context)
+        else:
+            await update.effective_message.reply_text(
+                "⏳ My AI assistant is momentarily busy (rate limit). Try asking again in a few seconds, "
+                "or tap one of the menu buttons below for instant live metrics!",
+                parse_mode=ParseMode.HTML,
+                reply_markup=MAIN_MENU_KEYBOARD,
+            )
 
     return {
         "portfolio": portfolio_cmd,
         "holdings": holdings_cmd,
+        "insights": insights_cmd,
         "sync_market": sync_market_cmd,
         "market": market_cmd,
         "opportunities": opportunities_cmd,
@@ -1031,12 +1212,12 @@ def build_document_upload_handler(
                     summary = reconcile_latest_snapshot(db, persist_findings=True)
                     msg = (
                         f"📥 <b>US Import Complete</b>\n{DIVIDER}\n"
-                        "<blockquote>"
+                        ""
                         f"• File: <code>{_esc(res.filename)}</code>\n"
                         f"• Type: <code>{res.report_type}</code>  |  Status: <code>{res.status}</code>\n"
                         f"• Inserted: <code>{res.rows_inserted}</code>  |  Duplicates: <code>{res.rows_skipped_duplicate}</code>\n"
                         f"• Findings: <code>{len(res.findings)}</code>  |  Open issues: <code>{summary.open_issues_count}</code>"
-                        "</blockquote>"
+                        ""
                     )
                     buttons = InlineKeyboardMarkup(
                         [[InlineKeyboardButton("📊 View Updated Portfolio", callback_data="nav:portfolio")]]
@@ -1056,7 +1237,7 @@ def build_document_upload_handler(
                         )
                         msg = (
                             f"🧾 <b>INDmoney US Tax Report Imported ({_esc(tax_res.tax_year)})</b>\n{DIVIDER}\n"
-                            "<blockquote>"
+                            ""
                             f"• File: <code>{_esc(tax_res.filename)}</code>  |  Status: <code>{tax_res.status}</code>\n"
                             f"• Dividends: <code>{tax_res.dividends_inserted}</code> new (<code>{tax_res.dividends_skipped_duplicate}</code> dupes)  |  SBI TTBR: <code>{tax_res.sbi_ttbr_rates_inserted}</code> rates\n"
                             f"• Total Dividend Income: <code>${tax_res.dividend_total_usd:,.2f}</code> (<code>₹{tax_res.dividend_total_inr:,.2f}</code>)\n"
@@ -1064,7 +1245,7 @@ def build_document_upload_handler(
                             f"• Realised Cap Gains: ST <code>₹{tax_res.capital_gain_st_inr:,.2f}</code>  |  LT <code>₹{tax_res.capital_gain_lt_inr:,.2f}</code>\n"
                             f"• Schedule FA: <code>{tax_res.fa_a2_count}</code> custodial (A2)  |  <code>{tax_res.fa_a3_lot_count}</code> equity lots (A3)"
                             f"{disc_line}"
-                            "</blockquote>\n"
+                            "\n"
                             "<i>PAN &amp; raw account numbers are never stored. You can now ask me anything about your FY tax filing!</i>"
                         )
                         buttons = InlineKeyboardMarkup(
@@ -1075,11 +1256,11 @@ def build_document_upload_handler(
                             in_res = import_indian_holdings(db, local_path, actor=f"user:{update.effective_user.id}")
                             msg = (
                                 f"🇮🇳 <b>Indian Holdings Import Complete</b>\n{DIVIDER}\n"
-                                "<blockquote>"
+                                ""
                                 f"• File: <code>{_esc(fname)}</code>\n"
                                 f"• Status: <code>{in_res['status']}</code>  |  Positions: <code>{in_res['positions']}</code>\n"
                                 f"• Total Value: <code>₹{in_res['total_value_inr']}</code>"
-                                "</blockquote>"
+                                ""
                             )
                             buttons = InlineKeyboardMarkup(
                                 [[InlineKeyboardButton("🌐 View Multi-Asset Net Worth", callback_data="nav:assets")]]
@@ -1087,12 +1268,12 @@ def build_document_upload_handler(
                         except ValueError:
                             msg = (
                                 f"⚠️ <b>Unrecognized Spreadsheet Format</b>\n{DIVIDER}\n"
-                                f"<blockquote>Could not detect headers in <code>{_esc(fname)}</code>.\n\n"
+                                f"Could not detect headers in <code>{_esc(fname)}</code>.\n\n"
                                 "<b>Supported .xlsx / .csv uploads:</b>\n"
                                 "• INDmoney US Trades Report\n"
                                 "• INDmoney US Holdings Report\n"
                                 "• INDmoney US Stocks Tax Report (Summary / FSI / TR / FA / Form 67)\n"
-                                "• Indian Equities / Mutual Funds Holdings export</blockquote>"
+                                "• Indian Equities / Mutual Funds Holdings export"
                             )
                             buttons = None
 

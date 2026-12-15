@@ -2,7 +2,6 @@
 
 from datetime import UTC, datetime
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -15,9 +14,9 @@ from investment_os.engines.recommendations import (
     publish_recommendation,
 )
 from investment_os.ingestion.pipeline import ImportPipeline
+from tests.fixtures import get_holdings_file
 
-IMPORTS_DIR = Path(__file__).resolve().parents[1] / "data" / "imports"
-FILE_HOLDINGS = IMPORTS_DIR / "4559536_ALL_20261211_v13.xlsx"
+FILE_HOLDINGS = get_holdings_file()
 
 
 def _make_draft(**overrides) -> RecommendationDraft:

@@ -1,7 +1,6 @@
 """Tests for all 7 institutional pro tools + Celery Telegram auto-push helper."""
 
 from decimal import Decimal
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -20,10 +19,10 @@ from investment_os.engines.analytics import (
 )
 from investment_os.engines.portfolio import reconcile_latest_snapshot
 from investment_os.ingestion.pipeline import ImportPipeline
+from tests.fixtures import get_full_file, get_holdings_file
 
-IMPORTS_DIR = Path(__file__).resolve().parents[1] / "data" / "imports"
-FILE_FULL = IMPORTS_DIR / "4559536_ALL_20190101_20261211_v13.xlsx"
-FILE_HOLDINGS = IMPORTS_DIR / "4559536_ALL_20261211_v13.xlsx"
+FILE_FULL = get_full_file()
+FILE_HOLDINGS = get_holdings_file()
 
 
 def test_goal_simulate_harvest_estate_and_confirm_splits(db_session, tmp_path):

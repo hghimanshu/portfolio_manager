@@ -1,6 +1,5 @@
 """Tests for Phase 6: daily/weekly reports, alert dedup, Beat schedule, and Telegram commands."""
 
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -17,10 +16,10 @@ from investment_os.reporting.reports import (
     dispatch_pending_alerts,
 )
 from investment_os.workers.celery_app import celery_app
+from tests.fixtures import get_full_file, get_holdings_file
 
-IMPORTS_DIR = Path(__file__).resolve().parents[1] / "data" / "imports"
-FILE_FULL = IMPORTS_DIR / "4559536_ALL_20190101_20261211_v13.xlsx"
-FILE_HOLDINGS = IMPORTS_DIR / "4559536_ALL_20261211_v13.xlsx"
+FILE_FULL = get_full_file()
+FILE_HOLDINGS = get_holdings_file()
 
 
 def _fake_update(user_id: int, text: str):

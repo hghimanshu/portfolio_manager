@@ -1,7 +1,6 @@
 """Tests for Phase 4: BaseAgent, all 9 specialist agents, risk engine, and versioned tax rules."""
 
 from decimal import Decimal
-from pathlib import Path
 from typing import Any
 
 from investment_os.agents.base import AgentResult, BaseAgent
@@ -24,10 +23,10 @@ from investment_os.engines.risk import (
     evaluate_portfolio_risk,
 )
 from investment_os.ingestion.pipeline import ImportPipeline
+from tests.fixtures import get_full_file, get_holdings_file
 
-IMPORTS_DIR = Path(__file__).resolve().parents[1] / "data" / "imports"
-FILE_FULL = IMPORTS_DIR / "4559536_ALL_20190101_20261211_v13.xlsx"
-FILE_HOLDINGS = IMPORTS_DIR / "4559536_ALL_20261211_v13.xlsx"
+FILE_FULL = get_full_file()
+FILE_HOLDINGS = get_holdings_file()
 
 
 class _FlakyAgent(BaseAgent):

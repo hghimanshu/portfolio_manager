@@ -1,6 +1,5 @@
 """Tests for /ask conversation memory, quoted reply context, rich grounding & /clear_chat."""
 
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -11,9 +10,9 @@ from investment_os.bot.memory import ConversationMemory
 from investment_os.db.seeds.tax_rules import seed_tax_rules
 from investment_os.ingestion.pipeline import ImportPipeline
 from investment_os.providers.llm.base import LLMResponse
+from tests.fixtures import get_holdings_file
 
-IMPORTS_DIR = Path(__file__).resolve().parents[1] / "data" / "imports"
-FILE_HOLDINGS = IMPORTS_DIR / "4559536_ALL_20261211_v13.xlsx"
+FILE_HOLDINGS = get_holdings_file()
 
 
 class _CapturingLLM:

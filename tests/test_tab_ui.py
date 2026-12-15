@@ -105,3 +105,17 @@ async def test_callback_switches_tabs_in_place(db_session_factory):
     edited_text = query.edit_message_text.call_args[0][0]
     assert "📊 Numbers" in edited_text
     assert "1.29x" in edited_text
+
+
+def test_gemini_client_wraps_read_timeout_as_provider_error():
+    import httpx
+
+    from investment_os.providers.base import ProviderError
+    from investment_os.providers.llm.clients import GeminiLLMClient
+
+    def _timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("The read operation timed out")
+
+    client = GeminiLLMClient(api_key="test-key", transport=httpx.MockTransport(_timeout_handler))
+    with pytest.raises(ProviderError, match="timed out or failed"):
+        client.generate("sys", "user")

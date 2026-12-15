@@ -37,6 +37,8 @@ class Settings(BaseSettings):
 
     llm_primary_provider: str = Field(default="anthropic", alias="LLM_PRIMARY_PROVIDER")
     anthropic_api_key: str = Field(default="", alias="ANTHROPIC_API_KEY")
+    anthropic_primary_model: str = Field(default="claude-sonnet-4-6", alias="ANTHROPIC_PRIMARY_MODEL")
+    anthropic_fast_model: str = Field(default="claude-haiku-4-5-20251001", alias="ANTHROPIC_FAST_MODEL")
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
     gemini_api_key: str = Field(default="", alias="GEMINI_API_KEY")
     gemini_primary_model: str = Field(default="gemini-3-flash-preview", alias="GEMINI_PRIMARY_MODEL")

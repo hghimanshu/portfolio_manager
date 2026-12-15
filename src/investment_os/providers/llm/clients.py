@@ -124,16 +124,21 @@ class GeminiLLMClient:
 
 
 class AnthropicLLMClient:
-    """Anthropic Claude Messages API client (ready for future paid-key use)."""
+    """Anthropic Claude Messages API client."""
 
     provider_name = "anthropic"
     API_URL = "https://api.anthropic.com/v1/messages"
+    FALLBACK_MODELS: tuple[str, ...] = (
+        "claude-sonnet-4-6",
+        "claude-sonnet-5",
+        "claude-haiku-4-5-20251001",
+    )
 
     def __init__(
         self,
         api_key: str,
-        primary_model: str = "claude-sonnet-4-5",
-        fast_model: str = "claude-haiku-4-5",
+        primary_model: str = "claude-sonnet-4-6",
+        fast_model: str = "claude-haiku-4-5-20251001",
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._api_key = api_key
@@ -152,25 +157,35 @@ class AnthropicLLMClient:
     ) -> LLMResponse:
         if not self._api_key:
             raise MissingApiKeyError("ANTHROPIC_API_KEY is not configured.")
-        model = self._models[tier]
+        primary = self._models[tier]
+        candidate_models = [primary, *[m for m in self.FALLBACK_MODELS if m != primary]]
         headers = {
             "x-api-key": self._api_key,
             "anthropic-version": "2023-06-01",
             "content-type": "application/json",
         }
-        body = {
-            "model": model,
-            "max_tokens": 650,
-            "system": system_prompt,
-            "messages": [{"role": "user", "content": user_prompt}],
-        }
-        resp = _post_with_retry(
-            self.API_URL,
-            provider_name=self.provider_name,
-            transport=self._transport,
-            headers=headers,
-            json_body=body,
-        )
+        resp: httpx.Response | None = None
+        used_model = primary
+        for model in candidate_models:
+            body = {
+                "model": model,
+                "max_tokens": 650,
+                "system": system_prompt,
+                "messages": [{"role": "user", "content": user_prompt}],
+            }
+            resp = _post_with_retry(
+                self.API_URL,
+                provider_name=self.provider_name,
+                transport=self._transport,
+                headers=headers,
+                json_body=body,
+            )
+            used_model = model
+            if resp.status_code in (404, 429):
+                continue
+            break
+
+        assert resp is not None
         if resp.status_code == 429:
             raise RateLimitError("Anthropic API rate limit exceeded (HTTP 429).")
         if resp.status_code >= 400:
@@ -184,7 +199,7 @@ class AnthropicLLMClient:
         return LLMResponse(
             text=text,
             provider=self.provider_name,
-            model=model,
+            model=used_model,
             tokens_used=tokens,
             available=True,
         )
@@ -268,7 +283,11 @@ def build_llm_client(settings: Settings) -> LLMClient:
             fast_model=settings.gemini_fast_model,
         )
     if pref == "anthropic" and settings.anthropic_api_key:
-        return AnthropicLLMClient(settings.anthropic_api_key)
+        return AnthropicLLMClient(
+            settings.anthropic_api_key,
+            primary_model=settings.anthropic_primary_model,
+            fast_model=settings.anthropic_fast_model,
+        )
     if pref == "openai" and settings.openai_api_key:
         return OpenAILLMClient(settings.openai_api_key)
     # Fallback to whichever cloud key IS present
@@ -279,7 +298,11 @@ def build_llm_client(settings: Settings) -> LLMClient:
             fast_model=settings.gemini_fast_model,
         )
     if settings.anthropic_api_key:
-        return AnthropicLLMClient(settings.anthropic_api_key)
+        return AnthropicLLMClient(
+            settings.anthropic_api_key,
+            primary_model=settings.anthropic_primary_model,
+            fast_model=settings.anthropic_fast_model,
+        )
     if settings.openai_api_key:
         return OpenAILLMClient(settings.openai_api_key)
     return NullLLMClient()

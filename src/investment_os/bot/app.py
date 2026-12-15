@@ -23,6 +23,7 @@ from investment_os.bot.handlers.intelligence import (
 from investment_os.bot.handlers.phase9 import build_phase9_handlers
 from investment_os.bot.handlers.pro_tools import build_pro_tools_handlers
 from investment_os.bot.middleware import require_authorized_user
+from investment_os.bot.tab_ui import TabCardStore
 from investment_os.core.config import Settings, get_settings
 from investment_os.core.logging import configure_logging
 from investment_os.core.security import SecurityConfigError, validate_allowlist_non_empty
@@ -74,9 +75,10 @@ def create_bot_application(settings: Settings) -> Application:
     )
     guard = require_authorized_user(settings.allowed_telegram_user_ids)
     session_factory = get_session_factory()
+    tab_store = TabCardStore(redis_client=r_client)
     handlers = {
         **build_core_handlers(session_factory, redis_client=r_client),
-        **build_intelligence_handlers(session_factory, redis_client=r_client),
+        **build_intelligence_handlers(session_factory, redis_client=r_client, tab_store=tab_store),
         **build_phase9_handlers(session_factory),
         **build_pro_tools_handlers(session_factory),
     }
@@ -96,7 +98,11 @@ def create_bot_application(settings: Settings) -> Application:
             guard(handlers["ask"]),
         )
     )
-    app.add_handler(CallbackQueryHandler(guard(build_callback_handler(session_factory))))
+    app.add_handler(
+        CallbackQueryHandler(
+            guard(build_callback_handler(session_factory, redis_client=r_client, tab_store=tab_store))
+        )
+    )
 
     app.add_error_handler(_bot_error_handler)
     return app

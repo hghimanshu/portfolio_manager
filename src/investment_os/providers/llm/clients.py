@@ -41,6 +41,11 @@ class GeminiLLMClient:
 
     provider_name = "gemini"
     BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+    FALLBACK_MODELS: tuple[str, ...] = (
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
+    )
 
     def __init__(
         self,
@@ -65,21 +70,36 @@ class GeminiLLMClient:
     ) -> LLMResponse:
         if not self._api_key:
             raise MissingApiKeyError("GEMINI_API_KEY is not configured.")
-        model = self._models[tier]
-        url = f"{self.BASE_URL}/{model}:generateContent"
+        primary = self._models[tier]
+        candidate_models = [primary, *[m for m in self.FALLBACK_MODELS if m != primary]]
+        headers = {
+            "x-goog-api-key": self._api_key,
+            "content-type": "application/json",
+        }
         body = {
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
         }
-        resp = _post_with_retry(
-            url,
-            provider_name=self.provider_name,
-            transport=self._transport,
-            params={"key": self._api_key},
-            json_body=body,
-        )
+
+        resp: httpx.Response | None = None
+        used_model = primary
+        for model in candidate_models:
+            url = f"{self.BASE_URL}/{model}:generateContent"
+            resp = _post_with_retry(
+                url,
+                provider_name=self.provider_name,
+                transport=self._transport,
+                headers=headers,
+                json_body=body,
+            )
+            used_model = model
+            if resp.status_code in (429, 404):
+                continue
+            break
+
+        assert resp is not None
         if resp.status_code == 429:
-            raise RateLimitError("Gemini API rate limit exceeded (HTTP 429).")
+            raise RateLimitError("Gemini API rate limit exceeded across all fallback models (HTTP 429).")
         if resp.status_code >= 400:
             raise ProviderError(f"Gemini error {resp.status_code}: {resp.text[:200]}")
 
@@ -94,7 +114,7 @@ class GeminiLLMClient:
         return LLMResponse(
             text=text,
             provider=self.provider_name,
-            model=model,
+            model=used_model,
             tokens_used=tokens,
             available=True,
         )

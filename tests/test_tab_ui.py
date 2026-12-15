@@ -119,3 +119,32 @@ def test_gemini_client_wraps_read_timeout_as_provider_error():
     client = GeminiLLMClient(api_key="test-key", transport=httpx.MockTransport(_timeout_handler))
     with pytest.raises(ProviderError, match="timed out or failed"):
         client.generate("sys", "user")
+
+
+def test_gemini_client_falls_back_on_429_and_uses_header_auth():
+    import httpx
+
+    from investment_os.providers.llm.clients import GeminiLLMClient
+
+    seen_urls: list[str] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        assert "key=" not in str(request.url)
+        assert request.headers.get("x-goog-api-key") == "test-key"
+        if "gemini-3-flash-preview" in str(request.url):
+            return httpx.Response(429, json={"error": "quota"})
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": "Fallback worked!"}]}}],
+                "usageMetadata": {"totalTokenCount": 42},
+            },
+        )
+
+    client = GeminiLLMClient(api_key="test-key", transport=httpx.MockTransport(_handler))
+    res = client.generate("sys", "user")
+    assert res.available is True
+    assert res.text == "Fallback worked!"
+    assert res.model == "gemini-2.5-flash"
+    assert len(seen_urls) == 2

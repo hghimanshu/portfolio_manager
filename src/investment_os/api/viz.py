@@ -334,7 +334,18 @@ def build_viz_tax(db: Session) -> dict[str, Any]:
 
 
 def build_viz_supervisor(db: Session) -> dict[str, Any]:
-    rep = run_supervisor_audit(db)
+    import redis
+
+    from investment_os.core.config import get_settings
+
+    cfg = get_settings()
+    r_client = None
+    if cfg.redis_url:
+        try:
+            r_client = redis.from_url(cfg.redis_url, socket_connect_timeout=1)
+        except (redis.RedisError, OSError):
+            r_client = None
+    rep = run_supervisor_audit(db, redis_client=r_client, settings=cfg)
     alerts = list_price_alerts(db, active_only=True)
     theses = load_all_theses(db)
     journals = (

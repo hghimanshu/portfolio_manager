@@ -49,11 +49,19 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
     .pill-ok {{ color:var(--mint); border-color:rgba(52,211,153,0.35); }}
     .pill-warn {{ color:var(--amber); border-color:rgba(251,191,36,0.35); }}
     .pill-err {{ color:var(--coral); border-color:rgba(251,113,133,0.35); }}
-    .controls {{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:14px; }}
-    .filter-btn {{ background:var(--elev); color:var(--muted); border:1px solid var(--border); padding:6px 12px; border-radius:8px; cursor:pointer; font-size:12px; }}
+    .controls {{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; }}
+    .filter-btn {{ background:var(--elev); color:var(--muted); border:1px solid var(--border); padding:6px 12px; border-radius:8px; cursor:pointer; font-size:12px; transition:all .12s; }}
+    .filter-btn:hover {{ color:var(--text); border-color:var(--accent); }}
     .filter-btn.active {{ color:var(--accent); border-color:var(--accent); background:rgba(45,212,191,0.12); }}
-    .search-in {{ background:var(--elev); color:var(--text); border:1px solid var(--border); padding:6px 12px; border-radius:8px; font-size:13px; margin-left:auto; min-width:180px; }}
-    .search-in:focus {{ outline:none; border-color:var(--accent); }}
+    .search-in, .sort-sel {{ background:var(--elev); color:var(--text); border:1px solid var(--border); padding:6px 12px; border-radius:8px; font-size:12px; }}
+    .search-in {{ min-width:190px; flex:1; max-width:280px; }}
+    .search-in:focus, .sort-sel:focus {{ outline:none; border-color:var(--accent); }}
+    .summary-strip {{ display:flex; flex-wrap:wrap; gap:16px; align-items:center; background:var(--elev); border:1px solid var(--border); border-radius:10px; padding:10px 14px; margin-bottom:14px; font-size:13px; }}
+    .cat-header {{ background:rgba(45,212,191,0.07); color:var(--accent); font-weight:700; font-size:12px; text-transform:uppercase; letter-spacing:.05em; }}
+    .cat-header td {{ padding:9px 8px; border-bottom:1px solid var(--border); }}
+    .action-btn {{ background:rgba(45,212,191,0.14); color:var(--accent); border:1px solid var(--accent); padding:7px 14px; border-radius:8px; cursor:pointer; font-size:12px; font-weight:600; }}
+    .action-btn:hover {{ background:rgba(45,212,191,0.24); }}
+    .action-btn:disabled {{ opacity:0.5; cursor:wait; }}
     table {{ width:100%; border-collapse:collapse; font-size:13px; }}
     th {{ color:var(--muted); font-weight:600; font-size:11px; text-transform:uppercase; letter-spacing:.05em; }}
     th,td {{ text-align:left; padding:10px 8px; border-bottom:1px solid var(--border); }}
@@ -98,18 +106,40 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
       <div class="card"><h3>Risk Radar &amp; Correlations</h3><div id="riskList"></div><div id="corrList" style="margin-top:14px"></div></div>
     </div>
     <div class="card">
-      <h3>All Tracked Holdings</h3>
+      <h3>All Tracked Holdings — Grouped &amp; Filterable</h3>
       <div class="controls">
         <button class="filter-btn active" data-group="all">All</button>
         <button class="filter-btn" data-group="us_stock">US Stocks</button>
         <button class="filter-btn" data-group="etf">ETFs</button>
         <button class="filter-btn" data-group="leveraged">Leveraged (2x/3x)</button>
         <button class="filter-btn" data-group="in_mf">India MFs</button>
-        <input id="holdingSearch" class="search-in" placeholder="Filter ticker or name..." />
+        <span style="width:1px;height:18px;background:var(--border);margin:0 4px"></span>
+        <button class="filter-btn active" data-pnl="all">All P&amp;L</button>
+        <button class="filter-btn" data-pnl="winners">🟢 Winners</button>
+        <button class="filter-btn" data-pnl="losers">🔴 Losers</button>
+        <span style="width:1px;height:18px;background:var(--border);margin:0 4px"></span>
+        <button class="filter-btn active" data-cur="all">USD + INR</button>
+        <button class="filter-btn" data-cur="USD">USD ($)</button>
+        <button class="filter-btn" data-cur="INR">INR (₹)</button>
+        <button class="filter-btn" id="harvestToggle">✂️ Harvestable Only</button>
       </div>
+      <div class="controls">
+        <input id="holdingSearch" class="search-in" placeholder="Search ticker, company, class..." />
+        <select id="holdingSort" class="sort-sel">
+          <option value="mv_desc">Sort: Market Value (High → Low)</option>
+          <option value="pnl_desc">Sort: P&amp;L (Best → Worst)</option>
+          <option value="pnl_asc">Sort: P&amp;L (Worst → Best)</option>
+          <option value="pnl_pct_desc">Sort: Return % (High → Low)</option>
+          <option value="wt_desc">Sort: Weight % (High → Low)</option>
+          <option value="ticker_asc">Sort: Ticker (A → Z)</option>
+        </select>
+        <button class="filter-btn active" id="viewGrouped">Grouped by Category</button>
+        <button class="filter-btn" id="viewFlat">Flat Table</button>
+      </div>
+      <div id="holdingsSummaryStrip" class="summary-strip"></div>
       <div style="overflow-x:auto">
         <table>
-          <thead><tr><th>Ticker</th><th>Class</th><th>Weight</th><th>Qty</th><th>Market Value</th><th>Unrealised P&amp;L</th><th>Status</th></tr></thead>
+          <thead><tr><th>Ticker</th><th>Category</th><th>Weight</th><th>Qty</th><th>Market Value</th><th>Unrealised P&amp;L</th><th>Tags</th></tr></thead>
           <tbody id="holdingsBody"></tbody>
         </table>
       </div>
@@ -127,7 +157,15 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
 
   <!-- TAB 4: MISSION CONTROL -->
   <section id="tab-supervisor" class="tab-panel">
-    <div class="card" style="margin-bottom:16px"><h3>Core Infrastructure &amp; Data Feeds</h3><div class="pills" id="infraPills"></div><div class="pills" id="feedPills" style="margin-top:10px"></div></div>
+    <div class="card" style="margin-bottom:16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <h3 style="margin:0">Core Infrastructure &amp; Data Feeds</h3>
+        <button id="refreshAgentsBtn" class="action-btn">🔄 Sync Live Quotes &amp; Run All 9 Agents</button>
+      </div>
+      <div id="refreshMsg" class="sub" style="margin-top:6px"></div>
+      <div class="pills" id="infraPills"></div>
+      <div class="pills" id="feedPills" style="margin-top:10px"></div>
+    </div>
     <div class="card" style="margin-bottom:16px"><h3>Specialist Agents (9/9 Live Status)</h3><div class="agent-grid" id="agentGrid"></div></div>
     <div class="grid-2">
       <div class="card"><h3>Active Custom Price &amp; FX Alerts</h3><div id="priceAlertList"></div></div>
@@ -247,24 +285,125 @@ document.getElementById('corrList').innerHTML = (DATA.allocation.correlations ||
   ? '<div class="k" style="margin-bottom:6px">Top Statistical Correlations</div>' + DATA.allocation.correlations.map(c => `<div class="sub">▸ ${{c.pair}}: <b class="acc">r = ${{c.pearson_r}}</b> (${{c.days}}d)</div>`).join('')
   : '';
 
-// Filterable Holdings Table
-let activeGroup = 'all';
+// Grouped & Multi-Facet Filterable Holdings Table
+const GROUP_META = {{
+  us_stock:  {{ title: '🇺🇸 US Individual Stocks', order: 1 }},
+  etf:       {{ title: '🪙 Commodity & Sector ETFs', order: 2 }},
+  leveraged: {{ title: '⚡ Leveraged ETFs (2x/3x)', order: 3 }},
+  in_mf:     {{ title: '🇮🇳 Indian Mutual Funds', order: 4 }},
+}};
+let activeGroup = 'all', activePnl = 'all', activeCur = 'all', harvestOnly = false, groupedMode = true;
+
+function sortHoldings(list, mode) {{
+  const copy = [...list];
+  if (mode === 'pnl_desc') copy.sort((a,b) => b.unrealised_pnl - a.unrealised_pnl);
+  else if (mode === 'pnl_asc') copy.sort((a,b) => a.unrealised_pnl - b.unrealised_pnl);
+  else if (mode === 'pnl_pct_desc') copy.sort((a,b) => b.pnl_pct - a.pnl_pct);
+  else if (mode === 'wt_desc') copy.sort((a,b) => b.weight_pct - a.weight_pct);
+  else if (mode === 'ticker_asc') copy.sort((a,b) => a.ticker.localeCompare(b.ticker));
+  else copy.sort((a,b) => b.market_value - a.market_value);
+  return copy;
+}}
+
+function renderRow(h) {{
+  const cur = h.currency === 'INR' ? '₹' : '$';
+  const cls = h.unrealised_pnl >= 0 ? 'pos' : 'neg';
+  const tags = [
+    h.is_leveraged ? '<span class="pill pill-warn">2x/3x</span>' : '',
+    h.harvest_candidate ? '<span class="pill pill-err">Harvest</span>' : '',
+    h.conviction ? `<span class="pill pill-ok">${{h.conviction}}</span>` : '',
+  ].filter(Boolean).join(' ');
+  const catLabel = (GROUP_META[h.group] || {{title: h.asset_class}}).title;
+  return `<tr><td><b>${{h.ticker}}</b><div class="sub">${{h.company_name}}</div></td><td><span class="sub">${{catLabel}}</span></td><td>${{h.weight_pct}}%</td><td>${{h.quantity.toFixed(4)}}</td><td>${{cur}}${{h.market_value.toLocaleString()}}</td><td class="${{cls}}">${{cur}}${{h.unrealised_pnl >= 0 ? '+' : ''}}${{h.unrealised_pnl.toLocaleString()}} (${{h.pnl_pct >= 0 ? '+' : ''}}${{h.pnl_pct}}%)</td><td>${{tags || '—'}}</td></tr>`;
+}}
+
 function renderHoldings() {{
   const q = (document.getElementById('holdingSearch').value || '').toLowerCase();
-  const rows = (DATA.holdings.holdings || []).filter(h => (activeGroup === 'all' || h.group === activeGroup) && (h.ticker.toLowerCase().includes(q) || h.company_name.toLowerCase().includes(q)));
-  document.getElementById('holdingsBody').innerHTML = rows.map(h => {{
-    const cur = h.currency === 'INR' ? '₹' : '$';
-    const cls = h.unrealised_pnl >= 0 ? 'pos' : 'neg';
-    const tags = [h.is_leveraged ? '<span class="pill pill-warn">2x/3x</span>' : '', h.harvest_candidate ? '<span class="pill pill-err">Harvest</span>' : '', h.conviction ? `<span class="pill pill-ok">${{h.conviction}}</span>` : ''].filter(Boolean).join(' ');
-    return `<tr><td><b>${{h.ticker}}</b><div class="sub">${{h.company_name}}</div></td><td>${{h.asset_class}}</td><td>${{h.weight_pct}}%</td><td>${{h.quantity.toFixed(4)}}</td><td>${{cur}}${{h.market_value.toLocaleString()}}</td><td class="${{cls}}">${{cur}}${{h.unrealised_pnl >= 0 ? '+' : ''}}${{h.unrealised_pnl.toLocaleString()}} (${{h.pnl_pct >= 0 ? '+' : ''}}${{h.pnl_pct}}%)</td><td>${{tags || '—'}}</td></tr>`;
-  }}).join('') || '<tr><td colspan="7" class="sub">No matching holdings.</td></tr>';
+  const sortMode = document.getElementById('holdingSort').value;
+  const all = DATA.holdings.holdings || [];
+  const filtered = all.filter(h => {{
+    if (activeGroup !== 'all' && h.group !== activeGroup) return false;
+    if (activePnl === 'winners' && h.unrealised_pnl < 0) return false;
+    if (activePnl === 'losers' && h.unrealised_pnl >= 0) return false;
+    if (activeCur !== 'all' && h.currency !== activeCur) return false;
+    if (harvestOnly && !h.harvest_candidate) return false;
+    if (q && !(h.ticker.toLowerCase().includes(q) || h.company_name.toLowerCase().includes(q) || h.asset_class.toLowerCase().includes(q))) return false;
+    return true;
+  }});
+
+  const usdSum = filtered.filter(h => h.currency === 'USD').reduce((s,h) => s + h.market_value, 0);
+  const inrSum = filtered.filter(h => h.currency === 'INR').reduce((s,h) => s + h.market_value, 0);
+  const winCnt = filtered.filter(h => h.unrealised_pnl >= 0).length;
+  document.getElementById('holdingsSummaryStrip').innerHTML = `
+    <span>Showing <b class="acc">${{filtered.length}}</b> of <b>${{all.length}}</b> holdings</span>
+    ${{usdSum ? `<span>US Value: <b class="acc">${{fmtUSD(usdSum)}}</b></span>` : ''}}
+    ${{inrSum ? `<span>India Value: <b class="acc">${{fmtINR(inrSum)}}</b></span>` : ''}}
+    <span><b class="pos">${{winCnt}} winners</b> · <b class="neg">${{filtered.length - winCnt}} losers</b></span>
+  `;
+
+  if (!filtered.length) {{
+    document.getElementById('holdingsBody').innerHTML = '<tr><td colspan="7" class="sub">No matching holdings.</td></tr>';
+    return;
+  }}
+
+  if (!groupedMode) {{
+    document.getElementById('holdingsBody').innerHTML = sortHoldings(filtered, sortMode).map(renderRow).join('');
+    return;
+  }}
+
+  const groups = {{}};
+  filtered.forEach(h => {{ (groups[h.group] = groups[h.group] || []).push(h); }});
+  const orderedKeys = Object.keys(groups).sort((a,b) => ((GROUP_META[a]?.order || 9) - (GROUP_META[b]?.order || 9)));
+  let htmlOut = '';
+  orderedKeys.forEach(k => {{
+    const items = sortHoldings(groups[k], sortMode);
+    const cur = items[0].currency === 'INR' ? '₹' : '$';
+    const grpVal = items.reduce((s,h) => s + h.market_value, 0);
+    const grpPnl = items.reduce((s,h) => s + h.unrealised_pnl, 0);
+    const pnlCls = grpPnl >= 0 ? 'pos' : 'neg';
+    htmlOut += `<tr class="cat-header"><td colspan="4">${{(GROUP_META[k]?.title || k)}} (${{items.length}})</td><td>${{cur}}${{grpVal.toLocaleString(undefined, {{maximumFractionDigits:2}})}}</td><td class="${{pnlCls}}" colspan="2">${{cur}}${{grpPnl >= 0 ? '+' : ''}}${{grpPnl.toLocaleString(undefined, {{maximumFractionDigits:2}})}}</td></tr>`;
+    htmlOut += items.map(renderRow).join('');
+  }});
+  document.getElementById('holdingsBody').innerHTML = htmlOut;
 }}
-document.querySelectorAll('.filter-btn').forEach(b => b.addEventListener('click', () => {{
-  document.querySelectorAll('.filter-btn').forEach(x => x.classList.remove('active'));
+
+document.querySelectorAll('[data-group]').forEach(b => b.addEventListener('click', () => {{
+  document.querySelectorAll('[data-group]').forEach(x => x.classList.remove('active'));
   b.classList.add('active'); activeGroup = b.dataset.group; renderHoldings();
 }}));
+document.querySelectorAll('[data-pnl]').forEach(b => b.addEventListener('click', () => {{
+  document.querySelectorAll('[data-pnl]').forEach(x => x.classList.remove('active'));
+  b.classList.add('active'); activePnl = b.dataset.pnl; renderHoldings();
+}}));
+document.querySelectorAll('[data-cur]').forEach(b => b.addEventListener('click', () => {{
+  document.querySelectorAll('[data-cur]').forEach(x => x.classList.remove('active'));
+  b.classList.add('active'); activeCur = b.dataset.cur; renderHoldings();
+}}));
+document.getElementById('harvestToggle').addEventListener('click', (e) => {{
+  harvestOnly = !harvestOnly; e.target.classList.toggle('active', harvestOnly); renderHoldings();
+}});
+document.getElementById('viewGrouped').addEventListener('click', () => {{
+  groupedMode = true; document.getElementById('viewGrouped').classList.add('active'); document.getElementById('viewFlat').classList.remove('active'); renderHoldings();
+}});
+document.getElementById('viewFlat').addEventListener('click', () => {{
+  groupedMode = false; document.getElementById('viewFlat').classList.add('active'); document.getElementById('viewGrouped').classList.remove('active'); renderHoldings();
+}});
 document.getElementById('holdingSearch').addEventListener('input', renderHoldings);
+document.getElementById('holdingSort').addEventListener('change', renderHoldings);
 renderHoldings();
+
+// 1-Click Live Sync + Run All 9 Agents button in Mission Control
+document.getElementById('refreshAgentsBtn').addEventListener('click', async (e) => {{
+  const btn = e.target; const msg = document.getElementById('refreshMsg');
+  btn.disabled = true; btn.textContent = '⏳ Syncing live quotes & running 9 agents...';
+  msg.textContent = 'Running Finnhub/FX sync and all 9 specialist agents...';
+  try {{
+    const r = await fetch('/api/viz/refresh', {{ method: 'POST' }});
+    if (r.ok) {{ msg.textContent = '🟢 Sync complete! Reloading dashboard...'; location.reload(); }}
+    else {{ msg.textContent = '🟡 Auth token required or sync failed (status ' + r.status + '). Run /sync_market and /review in Telegram.'; }}
+  }} catch (err) {{ msg.textContent = '🔴 Network error: ' + err; }}
+  finally {{ btn.disabled = false; btn.textContent = '🔄 Sync Live Quotes & Run All 9 Agents'; }}
+}});
 
 // Tax Tab
 const tx = DATA.tax;

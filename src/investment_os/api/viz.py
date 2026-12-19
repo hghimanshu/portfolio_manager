@@ -28,9 +28,14 @@ from investment_os.engines.analytics import (
     evaluate_us_estate_tax,
     scan_tax_loss_harvesting,
 )
+from investment_os.engines.benchmark import benchmark_report_to_dict, compute_benchmark_pme
 from investment_os.engines.multi_asset import evaluate_multi_asset_allocation
 from investment_os.engines.portfolio import compute_provisional_xirr
 from investment_os.engines.price_alerts import list_price_alerts
+from investment_os.engines.rebalancer import (
+    compute_sip_drift_and_rebalance,
+    rebalance_report_to_dict,
+)
 from investment_os.engines.risk import (
     compute_statistical_risk_metrics,
     evaluate_diversification,
@@ -371,6 +376,18 @@ def build_viz_supervisor(db: Session) -> dict[str, Any]:
     }
 
 
+def build_viz_quant(db: Session) -> dict[str, Any]:
+    """Benchmark PME (VOO/QQQ), 12-month SIP drift & tax-free rebalancer, and quant risk stats."""
+    pme = compute_benchmark_pme(db)
+    reb = compute_sip_drift_and_rebalance(db)
+    stat = compute_statistical_risk_metrics(db)
+    return {
+        "benchmark_pme": benchmark_report_to_dict(pme),
+        "sip_rebalance": rebalance_report_to_dict(reb),
+        "statistical_risk": stat.model_dump(mode="json"),
+    }
+
+
 def build_viz_router(auth_dep: Any) -> APIRouter:
     """Create the /api/viz read-only router protected by the app's admin token dependency."""
     router = APIRouter(prefix="/api/viz", tags=["visualization"], dependencies=[Depends(auth_dep)])
@@ -402,6 +419,10 @@ def build_viz_router(auth_dep: Any) -> APIRouter:
     @router.get("/sips")
     def viz_sips(db: Annotated[Session, Depends(get_db)]) -> dict[str, Any]:
         return compute_live_mtm_overlay(db)
+
+    @router.get("/quant")
+    def viz_quant(db: Annotated[Session, Depends(get_db)]) -> dict[str, Any]:
+        return build_viz_quant(db)
 
     @router.post("/refresh")
     async def viz_refresh(db: Annotated[Session, Depends(get_db)]) -> dict[str, Any]:

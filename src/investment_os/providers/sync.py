@@ -179,3 +179,102 @@ async def sync_phase1_market_data(db: Session, settings: Settings) -> dict[str, 
         "errors": errors,
         "synced_on": date.today().isoformat(),
     }
+
+
+KNOWN_SEC_CIKS: dict[str, str] = {
+    "AAPL": "0000320193",
+    "AMZN": "0001018724",
+    "GOOG": "0001652044",
+    "MSFT": "0000789019",
+    "NVDA": "0001045810",
+    "GSAT": "0001366868",
+    "GRAB": "0001855612",
+}
+
+
+async def sync_fundamentals_and_filings(db: Session, settings: Settings) -> dict[str, Any]:
+    """Persist FMP key fundamentals and SEC EDGAR 10-K/10-Q/8-K filings for held US stocks."""
+    from investment_os.db.models import CompanyFundamental
+    from investment_os.providers.market.fmp import FmpProvider
+    from investment_os.providers.sec.edgar import SecEdgarProvider
+
+    in_scope = [
+        s.ticker
+        for s in db.query(SecurityMaster).filter_by(in_phase1_universe=True, is_active=True).all()
+    ]
+    fundamentals_saved = 0
+    filings_saved = 0
+    errors: list[str] = []
+    today = datetime.now(UTC).date()
+
+    if settings.fmp_api_key:
+        fmp = FmpProvider(settings.fmp_api_key)
+        for ticker in in_scope:
+            try:
+                snap = await fmp.get_key_metrics(ticker)
+                exists = (
+                    db.query(CompanyFundamental)
+                    .filter_by(ticker=ticker, period_end=today, period_type="TTM")
+                    .first()
+                )
+                if exists is None:
+                    db.add(
+                        CompanyFundamental(
+                            ticker=ticker,
+                            period_end=today,
+                            period_type="TTM",
+                            pe_ratio=snap.pe_ratio,
+                            ev_fcf=snap.ev_to_fcf,
+                            raw_metrics=snap.model_dump(mode="json"),
+                            source_name=snap.source_name,
+                            source_url=snap.source_url,
+                            fetched_at=snap.fetched_at,
+                        )
+                    )
+                    fundamentals_saved += 1
+            except ProviderError as exc:
+                errors.append(f"fmp:{ticker}:{exc}")
+
+    if settings.sec_edgar_user_agent and "@" in settings.sec_edgar_user_agent:
+        edgar = SecEdgarProvider(settings.sec_edgar_user_agent)
+        for ticker in in_scope:
+            cik = KNOWN_SEC_CIKS.get(ticker)
+            if not cik:
+                continue
+            try:
+                filings = await edgar.get_recent_filings(ticker, cik, limit=3)
+                for f in filings:
+                    c_hash = hashlib.sha256(f"SEC|{f.ticker}|{f.accession_number}".encode()).hexdigest()
+                    if db.query(NewsEvent.id).filter_by(content_hash=c_hash).first() is None:
+                        db.add(
+                            NewsEvent(
+                                ticker=f.ticker,
+                                event_type="sec_filing",
+                                headline=f"{f.ticker} filed SEC Form {f.form_type} ({f.filing_date})",
+                                summary=f"Official SEC EDGAR {f.form_type} accession {f.accession_number}.",
+                                event_timestamp=datetime(
+                                    f.filing_date.year,
+                                    f.filing_date.month,
+                                    f.filing_date.day,
+                                    21,
+                                    0,
+                                    tzinfo=UTC,
+                                ),
+                                content_hash=c_hash,
+                                epistemic_type=EpistemicType.VERIFIED_FACT,
+                                source_name="sec_edgar",
+                                source_url=f.source_url,
+                                fetched_at=f.fetched_at,
+                            )
+                        )
+                        filings_saved += 1
+            except ProviderError as exc:
+                errors.append(f"edgar:{ticker}:{exc}")
+
+    db.commit()
+    return {
+        "tickers_checked": len(in_scope),
+        "fundamentals_saved": fundamentals_saved,
+        "filings_saved": filings_saved,
+        "errors": errors,
+    }

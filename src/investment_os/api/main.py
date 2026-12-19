@@ -20,6 +20,7 @@ from investment_os.api.viz import (
     build_viz_holdings,
     build_viz_overview,
     build_viz_performance,
+    build_viz_quant,
     build_viz_router,
     build_viz_supervisor,
     build_viz_tax,
@@ -227,5 +228,6 @@ def read_only_dashboard(
         "performance": build_viz_performance(db),
         "tax": build_viz_tax(db),
         "supervisor": build_viz_supervisor(db),
+        "quant": build_viz_quant(db),
     }
     return HTMLResponse(content=render_obsidian_mint_dashboard(payload))

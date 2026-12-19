@@ -145,6 +145,10 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
       <div class="card"><h3>Cumulative Net Invested Cashflow ($)</h3><div class="chart-box"><canvas id="flowChart"></canvas></div></div>
       <div class="card"><h3>2030 Goal Trajectory (₹ Cr)</h3><div class="chart-box"><canvas id="goalChart"></canvas></div></div>
     </div>
+    <div class="card" style="margin-bottom:18px">
+      <h3>Benchmark Alpha (Public Market Equivalent — Exact Trade Dates)</h3>
+      <div id="pmeGrid" class="grid-2" style="margin-bottom:0"></div>
+    </div>
   </section>
 
   <!-- TAB 2: HOLDINGS & RISK -->
@@ -208,6 +212,16 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
         </table>
       </div>
     </div>
+    <div class="card" style="margin-top:16px">
+      <h3>12-Month SIP Drift &amp; Tax-Free Rebalancer (Zero Selling)</h3>
+      <div id="rebalAdvice" class="sub" style="margin-bottom:12px"></div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Bucket</th><th>Now %</th><th>12m Drift %</th><th>Target %</th><th>Current SIP</th><th>Rec. SIP</th><th>Tax-Free Guidance</th></tr></thead>
+          <tbody id="rebalBody"></tbody>
+        </table>
+      </div>
+    </div>
   </section>
 
   <!-- TAB 3: INDIA-US TAX -->
@@ -246,6 +260,7 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
         <a class="pill viz-api-link" href="/api/viz/tax" target="_blank">/api/viz/tax</a>
         <a class="pill viz-api-link" href="/api/viz/supervisor" target="_blank">/api/viz/supervisor</a>
         <a class="pill viz-api-link" href="/api/viz/sips" target="_blank">/api/viz/sips</a>
+        <a class="pill viz-api-link" href="/api/viz/quant" target="_blank">/api/viz/quant</a>
       </div>
     </div>
   </section>
@@ -650,6 +665,29 @@ document.getElementById('feedPills').innerHTML = (sup.feeds || []).map(f => `<sp
 document.getElementById('agentGrid').innerHTML = (sup.agents || []).map(a => `<div class="agent-item"><div class="agent-name ${{a.status==='HEALTHY'?'pos':(a.status==='FAILED'?'neg':'warn')}}">${{a.label}} · ${{a.status}}</div><div class="agent-meta">${{a.age_label}} · ${{a.detail}}</div></div>`).join('');
 document.getElementById('priceAlertList').innerHTML = (sup.price_alerts || []).map(r => `<div class="sub">▸ <b>${{r.symbol}}</b> ${{r.operator}} <code class="acc">${{r.target}}</code> (ID ${{r.id}})</div>`).join('') || '<div class="sub">No active custom alerts. Set one via /alert_price.</div>';
 document.getElementById('thesisList').innerHTML = (sup.theses || []).map(t => `<div class="sub" style="margin-bottom:8px">▸ <b>${{t.ticker}}</b> (${{t.conviction}}) — <i>Invalidation:</i> ${{t.invalidation_trigger}}</div>`).join('') || '<div class="sub">No living theses saved yet. Run /thesis NVDA in Telegram.</div>';
+
+// Benchmark Alpha (PME) & 12-Month SIP Rebalancer
+const qnt = DATA.quant || {{}};
+const pme = qnt.benchmark_pme || {{ comparisons: [] }};
+document.getElementById('pmeGrid').innerHTML = (pme.comparisons || []).map(c => {{
+  if (c.status !== 'AVAILABLE') {{
+    return `<div class="agent-item"><div class="agent-name">${{c.name}}</div><div class="agent-meta">${{c.missing_reason || 'Historical EOD backfill needed'}}</div></div>`;
+  }}
+  const cls = c.alpha_usd >= 0 ? 'pos' : 'neg';
+  const sign = c.alpha_usd >= 0 ? '+' : '';
+  return `<div class="agent-item">
+    <div class="k">vs ${{c.name}} (${{c.trades_replayed}} trades replayed)</div>
+    <div class="v ${{cls}}" style="font-size:20px;margin-top:4px">${{sign}}${{fmtUSD(c.alpha_usd)}} (${{sign}}${{c.alpha_pct}}%)</div>
+    <div class="sub">Your US Portfolio: <b>${{fmtUSD(c.actual_value_usd)}}</b> · Same cashflows in ${{c.ticker}}: <b>${{fmtUSD(c.benchmark_value_usd)}}</b></div>
+  </div>`;
+}}).join('') || '<div class="sub">No benchmark comparison available yet.</div>';
+
+const reb = qnt.sip_rebalance || {{ rows: [], summary_advice: [] }};
+document.getElementById('rebalAdvice').innerHTML = (reb.summary_advice || []).map(a => `<div>▸ ${{a}}</div>`).join('');
+document.getElementById('rebalBody').innerHTML = (reb.rows || []).map(r => {{
+  const driftCls = Math.abs(r.drift_12m_pct) > 4 ? 'warn' : 'pos';
+  return `<tr><td><b>${{r.bucket}}</b></td><td>${{r.current_weight_pct}}%</td><td class="${{driftCls}}"><b>${{r.projected_12m_weight_pct}}%</b></td><td>${{r.target_weight_pct}}%</td><td>${{fmtINR(r.monthly_sip_inr)}}</td><td class="acc"><b>${{fmtINR(r.recommended_monthly_sip_inr)}}</b></td><td class="sub">${{r.action_note}}</td></tr>`;
+}}).join('') || '<tr><td colspan="7" class="sub">No SIP drift data available yet.</td></tr>';
 </script>
 </body>
 </html>"""

@@ -36,14 +36,14 @@ from investment_os.providers.llm.clients import build_llm_client
 
 ALL_AGENTS: list[tuple[str, str]] = [
     ("portfolio_manager", "A1 Portfolio"),
-    ("us_market_intelligence", "A2 US Market"),
+    ("us_market_intel", "A2 US Market"),
     ("stock_research_scout", "A3 Stock Scout"),
     ("portfolio_risk_manager", "A4 Risk Mgr"),
     ("india_us_tax_strategist", "A5 India–US Tax"),
-    ("corporate_event_monitor", "A6 Event Monitor"),
-    ("investor_behaviour_analyst", "A7 Behaviour"),
+    ("event_alert_monitor", "A6 Event Monitor"),
+    ("behaviour_analyst", "A7 Behaviour"),
     ("compliance_audit", "A8 Compliance"),
-    ("chief_investment_strategist", "A9 Strategist"),
+    ("chief_strategist", "A9 Strategist"),
 ]
 
 

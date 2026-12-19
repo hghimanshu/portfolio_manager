@@ -243,10 +243,132 @@ def build_v3_handlers(
             )
         await update.effective_message.reply_text(msg_html, parse_mode=ParseMode.HTML, reply_markup=kb)
 
+    async def sips_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Show active recurring SIP schedule, monthly commitment, and Live MTM delta."""
+        from investment_os.engines.sip_schedule import compute_live_mtm_overlay
+
+        with session_factory() as db:
+            mtm = compute_live_mtm_overlay(db)
+        sip_sum = mtm["sip_summary"]
+        items = sip_sum["sips"]
+        if not items:
+            await update.effective_message.reply_text(
+                f"💠 <b>Recurring SIP Schedule</b>\n{DIVIDER}\n"
+                "No active SIPs configured yet.\n\n"
+                "▸ Add one: <code>/sip_add NVDA 2000 monthly 2026-12-25 INR</code>\n"
+                "▸ Or drop a SIP <code>.csv</code> file directly in chat.",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+        weekly = [s for s in items if s["frequency"] == "weekly"]
+        monthly = [s for s in items if s["frequency"] == "monthly"]
+        lines = [
+            f"💠 <b>Active SIP Schedule ({sip_sum['active_count']} SIPs)</b>\n{DIVIDER}",
+            f"▸ Weekly: <code>₹{sip_sum['weekly_total_inr']:,.0f}/wk</code> · Monthly: <code>₹{sip_sum['monthly_only_total_inr']:,.0f}/mo</code>",
+            f"▸ Total Commitment: <b><code>₹{sip_sum['monthly_equivalent_inr']:,.0f}/mo</code></b> (~<code>${sip_sum['monthly_equivalent_usd']:,.0f}</code>)",
+            (
+                f"▸ Live MTM US Value: <code>${mtm['live_mtm_total_usd']:,.2f}</code> "
+                f"(Snapshot <code>{mtm['snapshot_date']}</code>: <code>${mtm['snapshot_total_usd']:,.2f}</code> · "
+                f"+<code>{mtm['est_sip_runs_total']}</code> est. SIP run(s))\n"
+            ),
+        ]
+        if weekly:
+            lines.append("<b>Weekly SIPs</b>")
+            for s in weekly:
+                cur_sym = "₹" if s["currency"] == "INR" else "$"
+                lines.append(
+                    f"▸ <b>{esc(s['ticker'])}</b> · <code>{cur_sym}{s['amount']:,.0f}</code> · Next <code>{s['next_installment_date']}</code>"
+                )
+        if monthly:
+            lines.append("\n<b>Monthly SIPs</b>")
+            for s in monthly:
+                cur_sym = "₹" if s["currency"] == "INR" else "$"
+                lines.append(
+                    f"▸ <b>{esc(s['ticker'])}</b> · <code>{cur_sym}{s['amount']:,.0f}</code> · Next <code>{s['next_installment_date']}</code>"
+                )
+        lines.append("\n<i>Manage: /sip_add · /sip_remove &lt;ticker&gt; · Official .xlsx upload auto-reconciles.</i>")
+        await update.effective_message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+    async def sip_add_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Add or update a recurring SIP: /sip_add NVDA 2000 monthly 2026-12-25 [INR|USD]."""
+        from datetime import date as _date
+        from decimal import Decimal, InvalidOperation
+
+        from investment_os.engines.sip_schedule import upsert_sip_rule
+
+        parts = (update.effective_message.text or "").strip().split()
+        if len(parts) < 5:
+            await update.effective_message.reply_text(
+                "🟡 Usage: <code>/sip_add NVDA 2000 monthly 2026-12-25 INR</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        ticker = parts[1].upper()
+        try:
+            amount = Decimal(parts[2].replace("₹", "").replace("$", "").replace(",", ""))
+            next_dt = _date.fromisoformat(parts[4])
+        except (InvalidOperation, ValueError):
+            await update.effective_message.reply_text(
+                "🔴 Invalid amount or date (use YYYY-MM-DD).",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        freq = parts[3].lower()
+        currency = parts[5].upper() if len(parts) > 5 else "INR"
+        try:
+            with session_factory() as db:
+                saved = upsert_sip_rule(
+                    db,
+                    ticker=ticker,
+                    amount=amount,
+                    frequency=freq,
+                    next_installment_date=next_dt,
+                    currency=currency,
+                )
+        except ValueError as exc:
+            await update.effective_message.reply_text(f"🔴 {esc(str(exc))}", parse_mode=ParseMode.HTML)
+            return
+        cur_sym = "₹" if saved.currency == "INR" else "$"
+        await update.effective_message.reply_text(
+            f"🟢 <b>SIP Saved</b>\n{DIVIDER}\n"
+            f"▸ <b>{esc(saved.ticker)}</b> · <code>{cur_sym}{saved.amount:,.0f}</code> ({saved.frequency})\n"
+            f"▸ Next Installment: <code>{saved.next_installment_date.isoformat()}</code>",
+            parse_mode=ParseMode.HTML,
+        )
+
+    async def sip_remove_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Remove a recurring SIP by ticker or ID: /sip_remove GRAB."""
+        from investment_os.engines.sip_schedule import remove_sip_rule
+
+        parts = (update.effective_message.text or "").strip().split()
+        if len(parts) < 2:
+            await update.effective_message.reply_text(
+                "🟡 Usage: <code>/sip_remove TICKER_OR_ID</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        target = parts[1].strip()
+        with session_factory() as db:
+            removed = remove_sip_rule(db, target)
+        if removed:
+            await update.effective_message.reply_text(
+                f"🟢 Removed SIP matching <code>{esc(target.upper())}</code>.",
+                parse_mode=ParseMode.HTML,
+            )
+        else:
+            await update.effective_message.reply_text(
+                f"🟡 No active SIP found matching <code>{esc(target.upper())}</code>.",
+                parse_mode=ParseMode.HTML,
+            )
+
     return {
         "supervisor": supervisor_cmd,
         "alert_price": alert_price_cmd,
         "thesis": thesis_cmd,
         "thesis_set": thesis_set_cmd,
         "earnings_brief": earnings_brief_cmd,
+        "sips": sips_cmd,
+        "sip_add": sip_add_cmd,
+        "sip_remove": sip_remove_cmd,
     }

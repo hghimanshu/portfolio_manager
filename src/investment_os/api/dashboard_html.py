@@ -160,14 +160,30 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
           <option value="wt_desc">Sort: Weight % (High → Low)</option>
           <option value="ticker_asc">Sort: Ticker (A → Z)</option>
         </select>
+        <button class="filter-btn active" id="modeLive">📡 Live MTM + SIP Est.</button>
+        <button class="filter-btn" id="modeSnap">📄 Verified Snapshot</button>
+        <span style="width:1px;height:18px;background:var(--border);margin:0 4px"></span>
         <button class="filter-btn active" id="viewGrouped">Grouped by Category</button>
         <button class="filter-btn" id="viewFlat">Flat Table</button>
       </div>
       <div id="holdingsSummaryStrip" class="summary-strip"></div>
       <div style="overflow-x:auto">
         <table>
-          <thead><tr><th>Ticker</th><th>Category</th><th>Weight</th><th>Qty</th><th>Market Value</th><th>Unrealised P&amp;L</th><th>Tags</th></tr></thead>
+          <thead><tr><th>Ticker</th><th>Category</th><th>Weight</th><th>Qty</th><th>Market Value</th><th>Unrealised P&amp;L</th><th>Tags &amp; SIP</th></tr></thead>
           <tbody id="holdingsBody"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <h3 style="margin:0">Active Recurring SIP Schedule</h3>
+        <div id="sipSummaryBadge" class="pill pill-ok"></div>
+      </div>
+      <div id="sipCommitStrip" class="sub" style="margin:8px 0 12px 0"></div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Ticker</th><th>Company</th><th>SIP Amount</th><th>Frequency</th><th>Next Installment</th></tr></thead>
+          <tbody id="sipScheduleBody"></tbody>
         </table>
       </div>
     </div>
@@ -208,6 +224,7 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
         <a class="pill viz-api-link" href="/api/viz/performance" target="_blank">/api/viz/performance</a>
         <a class="pill viz-api-link" href="/api/viz/tax" target="_blank">/api/viz/tax</a>
         <a class="pill viz-api-link" href="/api/viz/supervisor" target="_blank">/api/viz/supervisor</a>
+        <a class="pill viz-api-link" href="/api/viz/sips" target="_blank">/api/viz/sips</a>
       </div>
     </div>
   </section>
@@ -237,10 +254,13 @@ topPill.textContent = `Watchdog: ${{sup.overall_status}} (${{sup.healthy_agents}
 
 // KPI Row
 const ov = DATA.overview;
+const mtmOv = ov.live_mtm || {{}};
+const deltaSign = (mtmOv.mtm_delta_usd || 0) >= 0 ? '+' : '';
+const deltaCls = (mtmOv.mtm_delta_usd || 0) >= 0 ? 'pos' : 'neg';
 document.getElementById('kpiRow').innerHTML = `
-  <div class="card"><div class="k">Tracked Net Worth (INR)</div><div class="v acc">${{fmtINR(ov.net_worth_inr)}}</div><div class="sub">US ${{ov.usd_exposure_pct}}% · India ${{ov.inr_exposure_pct}}% (@ ₹${{ov.usd_inr_rate}}/$)</div></div>
-  <div class="card"><div class="k">Provisional US XIRR</div><div class="v ${{ov.xirr_pct >= 0 ? 'pos' : 'neg'}}">${{ov.xirr_pct !== null ? (ov.xirr_pct >= 0 ? '+' : '') + ov.xirr_pct.toFixed(2) + '% p.a.' : 'UNAVAILABLE'}}</div><div class="sub">${{ov.xirr_status}}</div></div>
-  <div class="card"><div class="k">Diversification (Effective N)</div><div class="v">${{ov.effective_positions_n}} / ${{ov.positions_count}}</div><div class="sub">Leverage ${{ov.leverage_multiplier}}x · HHI ${{ov.hhi_index}}</div></div>
+  <div class="card"><div class="k">Live Est. Net Worth (INR)</div><div class="v acc">${{fmtINR(ov.live_net_worth_inr || ov.net_worth_inr)}}</div><div class="sub">Snapshot ${{fmtINR(ov.net_worth_inr)}} · US MTM <span class="${{deltaCls}}">${{deltaSign}}${{fmtUSD(mtmOv.mtm_delta_usd || 0)}}</span> (@ ₹${{ov.usd_inr_rate}}/$)</div></div>
+  <div class="card"><div class="k">Active SIP Commitment</div><div class="v pos">${{fmtINR(mtmOv.monthly_sip_inr || 0)}}/mo</div><div class="sub">${{mtmOv.active_sip_count || 0}} active SIPs · +${{mtmOv.est_sip_runs_total || 0}} est. run(s) since ${{mtmOv.snapshot_date || '—'}}</div></div>
+  <div class="card"><div class="k">Provisional US XIRR</div><div class="v ${{ov.xirr_pct >= 0 ? 'pos' : 'neg'}}">${{ov.xirr_pct !== null ? (ov.xirr_pct >= 0 ? '+' : '') + ov.xirr_pct.toFixed(2) + '% p.a.' : 'UNAVAILABLE'}}</div><div class="sub">Eff. N ${{ov.effective_positions_n}} / ${{ov.positions_count}} · Lev ${{ov.leverage_multiplier}}x</div></div>
   <div class="card"><div class="k">US Estate Tax ($60k Limit)</div><div class="v">${{ov.estate_tax_used_pct}}% used</div><div class="sub">${{fmtUSD(ov.estate_tax_headroom_usd)}} headroom · Goal ${{ov.goal.target_year}}</div></div>
 `;
 
@@ -320,50 +340,65 @@ const GROUP_META = {{
   leveraged: {{ title: '⚡ Leveraged ETFs (2x/3x)', order: 3 }},
   in_mf:     {{ title: '🇮🇳 Indian Mutual Funds', order: 4 }},
 }};
-let activeGroup = 'all', activePnl = 'all', activeCur = 'all', harvestOnly = false, groupedMode = true;
+let activeGroup = 'all', activePnl = 'all', activeCur = 'all', harvestOnly = false, groupedMode = true, liveMode = true;
+
+function effVal(h) {{ return liveMode ? (h.live_market_value ?? h.market_value) : h.market_value; }}
+function effPnl(h) {{ return liveMode ? (h.live_unrealised_pnl ?? h.unrealised_pnl) : h.unrealised_pnl; }}
+function effPnlPct(h) {{ return liveMode ? (h.live_pnl_pct ?? h.pnl_pct) : h.pnl_pct; }}
+function effQty(h) {{ return liveMode ? (h.live_quantity ?? h.quantity) : h.quantity; }}
 
 function sortHoldings(list, mode) {{
   const copy = [...list];
-  if (mode === 'pnl_desc') copy.sort((a,b) => b.unrealised_pnl - a.unrealised_pnl);
-  else if (mode === 'pnl_asc') copy.sort((a,b) => a.unrealised_pnl - b.unrealised_pnl);
-  else if (mode === 'pnl_pct_desc') copy.sort((a,b) => b.pnl_pct - a.pnl_pct);
+  if (mode === 'pnl_desc') copy.sort((a,b) => effPnl(b) - effPnl(a));
+  else if (mode === 'pnl_asc') copy.sort((a,b) => effPnl(a) - effPnl(b));
+  else if (mode === 'pnl_pct_desc') copy.sort((a,b) => effPnlPct(b) - effPnlPct(a));
   else if (mode === 'wt_desc') copy.sort((a,b) => b.weight_pct - a.weight_pct);
   else if (mode === 'ticker_asc') copy.sort((a,b) => a.ticker.localeCompare(b.ticker));
-  else copy.sort((a,b) => b.market_value - a.market_value);
+  else copy.sort((a,b) => effVal(b) - effVal(a));
   return copy;
 }}
 
 function renderRow(h) {{
   const cur = h.currency === 'INR' ? '₹' : '$';
-  const cls = h.unrealised_pnl >= 0 ? 'pos' : 'neg';
+  const mv = effVal(h), pnl = effPnl(h), pnlPct = effPnlPct(h), qty = effQty(h);
+  const cls = pnl >= 0 ? 'pos' : 'neg';
   const tags = [
     h.is_leveraged ? '<span class="pill pill-warn">2x/3x</span>' : '',
     h.harvest_candidate ? '<span class="pill pill-err">Harvest</span>' : '',
     h.conviction ? `<span class="pill pill-ok">${{h.conviction}}</span>` : '',
+    (liveMode && h.sip_runs_since_snapshot > 0) ? `<span class="pill pill-ok">SIP +${{h.sip_runs_since_snapshot}}</span>` : '',
+    h.is_provisional_sip_only ? '<span class="pill pill-warn">New SIP</span>' : '',
+    h.next_sip_date ? `<span class="sub">Next ${{h.next_sip_date}}</span>` : '',
   ].filter(Boolean).join(' ');
   const catLabel = (GROUP_META[h.group] || {{title: h.asset_class}}).title;
-  return `<tr><td><b>${{h.ticker}}</b><div class="sub">${{h.company_name}}</div></td><td><span class="sub">${{catLabel}}</span></td><td>${{h.weight_pct}}%</td><td>${{h.quantity.toFixed(4)}}</td><td>${{cur}}${{h.market_value.toLocaleString()}}</td><td class="${{cls}}">${{cur}}${{h.unrealised_pnl >= 0 ? '+' : ''}}${{h.unrealised_pnl.toLocaleString()}} (${{h.pnl_pct >= 0 ? '+' : ''}}${{h.pnl_pct}}%)</td><td>${{tags || '—'}}</td></tr>`;
+  const priceLine = (liveMode && h.live_price && h.currency === 'USD') ? `<div class="sub">Live $${{h.live_price.toFixed(2)}}</div>` : '';
+  return `<tr><td><b>${{h.ticker}}</b><div class="sub">${{h.company_name}}</div></td><td><span class="sub">${{catLabel}}</span></td><td>${{h.weight_pct}}%</td><td>${{qty.toFixed(4)}}${{priceLine}}</td><td>${{cur}}${{mv.toLocaleString(undefined, {{maximumFractionDigits:2}})}}</td><td class="${{cls}}">${{cur}}${{pnl >= 0 ? '+' : ''}}${{pnl.toLocaleString(undefined, {{maximumFractionDigits:2}})}} (${{pnlPct >= 0 ? '+' : ''}}${{pnlPct}}%)</td><td>${{tags || '—'}}</td></tr>`;
 }}
 
 function renderHoldings() {{
   const q = (document.getElementById('holdingSearch').value || '').toLowerCase();
   const sortMode = document.getElementById('holdingSort').value;
-  const all = DATA.holdings.holdings || [];
+  const all = (DATA.holdings.holdings || []).filter(h => liveMode || !h.is_provisional_sip_only);
   const filtered = all.filter(h => {{
     if (activeGroup !== 'all' && h.group !== activeGroup) return false;
-    if (activePnl === 'winners' && h.unrealised_pnl < 0) return false;
-    if (activePnl === 'losers' && h.unrealised_pnl >= 0) return false;
+    if (activePnl === 'winners' && effPnl(h) < 0) return false;
+    if (activePnl === 'losers' && effPnl(h) >= 0) return false;
     if (activeCur !== 'all' && h.currency !== activeCur) return false;
     if (harvestOnly && !h.harvest_candidate) return false;
     if (q && !(h.ticker.toLowerCase().includes(q) || h.company_name.toLowerCase().includes(q) || h.asset_class.toLowerCase().includes(q))) return false;
     return true;
   }});
 
-  const usdSum = filtered.filter(h => h.currency === 'USD').reduce((s,h) => s + h.market_value, 0);
-  const inrSum = filtered.filter(h => h.currency === 'INR').reduce((s,h) => s + h.market_value, 0);
-  const winCnt = filtered.filter(h => h.unrealised_pnl >= 0).length;
+  const usdSum = filtered.filter(h => h.currency === 'USD').reduce((s,h) => s + effVal(h), 0);
+  const inrSum = filtered.filter(h => h.currency === 'INR').reduce((s,h) => s + effVal(h), 0);
+  const winCnt = filtered.filter(h => effPnl(h) >= 0).length;
+  const mtmMeta = DATA.holdings.mtm_summary || {{}};
+  const modeBadge = liveMode
+    ? `<span class="pill pill-ok">📡 Live MTM + SIP Est. (base ${{mtmMeta.snapshot_date || '—'}})</span>`
+    : `<span class="pill">📄 Verified Snapshot (${{mtmMeta.snapshot_date || '—'}})</span>`;
   document.getElementById('holdingsSummaryStrip').innerHTML = `
-    <span>Showing <b class="acc">${{filtered.length}}</b> of <b>${{all.length}}</b> holdings</span>
+    ${{modeBadge}}
+    <span>Showing <b class="acc">${{filtered.length}}</b> of <b>${{all.length}}</b></span>
     ${{usdSum ? `<span>US Value: <b class="acc">${{fmtUSD(usdSum)}}</b></span>` : ''}}
     ${{inrSum ? `<span>India Value: <b class="acc">${{fmtINR(inrSum)}}</b></span>` : ''}}
     <span><b class="pos">${{winCnt}} winners</b> · <b class="neg">${{filtered.length - winCnt}} losers</b></span>
@@ -386,14 +421,29 @@ function renderHoldings() {{
   orderedKeys.forEach(k => {{
     const items = sortHoldings(groups[k], sortMode);
     const cur = items[0].currency === 'INR' ? '₹' : '$';
-    const grpVal = items.reduce((s,h) => s + h.market_value, 0);
-    const grpPnl = items.reduce((s,h) => s + h.unrealised_pnl, 0);
+    const grpVal = items.reduce((s,h) => s + effVal(h), 0);
+    const grpPnl = items.reduce((s,h) => s + effPnl(h), 0);
     const pnlCls = grpPnl >= 0 ? 'pos' : 'neg';
     htmlOut += `<tr class="cat-header"><td colspan="4">${{(GROUP_META[k]?.title || k)}} (${{items.length}})</td><td>${{cur}}${{grpVal.toLocaleString(undefined, {{maximumFractionDigits:2}})}}</td><td class="${{pnlCls}}" colspan="2">${{cur}}${{grpPnl >= 0 ? '+' : ''}}${{grpPnl.toLocaleString(undefined, {{maximumFractionDigits:2}})}}</td></tr>`;
     htmlOut += items.map(renderRow).join('');
   }});
   document.getElementById('holdingsBody').innerHTML = htmlOut;
 }}
+
+// Render Active Recurring SIP Schedule card
+const sipData = DATA.holdings.sips || {{ active_count: 0, sips: [] }};
+document.getElementById('sipSummaryBadge').textContent = `${{sipData.active_count || 0}} Active SIPs · ${{fmtINR(sipData.monthly_equivalent_inr || 0)}}/mo`;
+document.getElementById('sipCommitStrip').innerHTML = `Weekly SIPs: <b class="acc">${{fmtINR(sipData.weekly_total_inr || 0)}}/wk</b> · Monthly SIPs: <b class="acc">${{fmtINR(sipData.monthly_only_total_inr || 0)}}/mo</b> · Combined Est.: <b class="pos">${{fmtINR(sipData.monthly_equivalent_inr || 0)}}/mo (~${{fmtUSD(sipData.monthly_equivalent_usd || 0)}})</b>`;
+document.getElementById('sipScheduleBody').innerHTML = (sipData.sips || []).map(s =>
+  `<tr><td><b>${{s.ticker}}</b></td><td>${{s.company_name}}</td><td class="acc">${{s.currency === 'INR' ? fmtINR(s.amount) : fmtUSD(s.amount)}}</td><td><span class="pill ${{s.frequency === 'weekly' ? 'pill-ok' : ''}}">${{s.frequency}}</span></td><td>${{s.next_installment_date}}</td></tr>`
+).join('') || '<tr><td colspan="5" class="sub">No active SIPs configured. Use /sip_add or upload a SIP CSV in Telegram.</td></tr>';
+
+document.getElementById('modeLive').addEventListener('click', () => {{
+  liveMode = true; document.getElementById('modeLive').classList.add('active'); document.getElementById('modeSnap').classList.remove('active'); renderHoldings();
+}});
+document.getElementById('modeSnap').addEventListener('click', () => {{
+  liveMode = false; document.getElementById('modeSnap').classList.add('active'); document.getElementById('modeLive').classList.remove('active'); renderHoldings();
+}});
 
 document.querySelectorAll('[data-group]').forEach(b => b.addEventListener('click', () => {{
   document.querySelectorAll('[data-group]').forEach(x => x.classList.remove('active'));

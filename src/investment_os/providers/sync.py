@@ -41,6 +41,12 @@ async def sync_phase1_market_data(db: Session, settings: Settings) -> dict[str, 
             h.ticker for h in db.query(Holding).filter_by(snapshot_id=latest_snap.id).all()
         )
     ticker_set.update(w.ticker for w in db.query(WatchlistItem).all())
+    # Also include active US SIP tickers (e.g. ARKK, SNDK) so Live MTM has fresh quotes
+    from investment_os.engines.sip_schedule import list_sip_rules
+
+    for sip in list_sip_rules(db, active_only=True):
+        if sip.asset_class != "in_mf":
+            ticker_set.add(sip.ticker.upper())
     tickers = sorted(ticker_set)
     quotes_saved = 0
     news_saved = 0

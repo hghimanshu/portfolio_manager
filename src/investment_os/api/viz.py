@@ -36,6 +36,7 @@ from investment_os.engines.risk import (
     evaluate_diversification,
     evaluate_portfolio_risk,
 )
+from investment_os.engines.sip_schedule import compute_live_mtm_overlay
 from investment_os.engines.supervisor import run_supervisor_audit
 from investment_os.engines.thesis import load_all_theses
 
@@ -46,12 +47,26 @@ def build_viz_overview(db: Session) -> dict[str, Any]:
     div = evaluate_diversification(db)
     goal = evaluate_goal_trajectory(db)
     estate = evaluate_us_estate_tax(db)
+    mtm = compute_live_mtm_overlay(db)
+    live_nw_inr = float(ma.total_net_worth_inr) + (mtm["mtm_delta_usd"] * mtm["usd_inr_rate"])
     return {
         "trading_enabled": False,
         "net_worth_inr": float(ma.total_net_worth_inr),
+        "live_net_worth_inr": round(live_nw_inr, 2),
         "usd_exposure_pct": float(ma.usd_exposure_pct),
         "inr_exposure_pct": float(ma.inr_exposure_pct),
         "usd_inr_rate": float(ma.usd_inr_rate),
+        "live_mtm": {
+            "snapshot_date": mtm["snapshot_date"],
+            "quote_as_of": mtm["quote_as_of"],
+            "snapshot_total_usd": mtm["snapshot_total_usd"],
+            "live_mtm_total_usd": mtm["live_mtm_total_usd"],
+            "mtm_delta_usd": mtm["mtm_delta_usd"],
+            "est_sip_added_usd": mtm["est_sip_added_usd"],
+            "est_sip_runs_total": mtm["est_sip_runs_total"],
+            "active_sip_count": mtm["sip_summary"]["active_count"],
+            "monthly_sip_inr": mtm["sip_summary"]["monthly_equivalent_inr"],
+        },
         "xirr_pct": float(xirr.xirr_pct) if xirr.xirr_pct is not None else None,
         "xirr_status": xirr.status,
         "positions_count": div.positions_count,
@@ -120,6 +135,8 @@ def build_viz_holdings(db: Session) -> dict[str, Any]:
     theses = load_all_theses(db)
     harvest = scan_tax_loss_harvesting(db)
     harvest_set = {c.ticker for c in harvest.candidates}
+    mtm = compute_live_mtm_overlay(db)
+    mtm_map = mtm["per_ticker"]
 
     seen_src: set[str] = set()
     rows: list[dict[str, Any]] = []
@@ -146,6 +163,7 @@ def build_viz_holdings(db: Session) -> dict[str, Any]:
             asset_cls = sec.asset_class.value if sec else "other"
             group = "in_mf" if is_inr else ("leveraged" if is_lev else ("etf" if asset_cls == "etf" else "us_stock"))
             th = theses.get(h.ticker.upper())
+            live = mtm_map.get(h.ticker.upper()) if not is_inr else None
             rows.append(
                 {
                     "ticker": h.ticker,
@@ -163,9 +181,62 @@ def build_viz_holdings(db: Session) -> dict[str, Any]:
                     "snapshot_date": snap.snapshot_date.isoformat(),
                     "conviction": th.conviction if th else None,
                     "harvest_candidate": h.ticker in harvest_set,
+                    "live_price": live["live_price"] if live else None,
+                    "live_quantity": live["live_quantity"] if live else float(h.quantity),
+                    "live_invested": live["live_invested_usd"] if live else float(inv),
+                    "live_market_value": live["live_market_value_usd"] if live else float(mv),
+                    "live_unrealised_pnl": live["live_unrealised_pnl_usd"] if live else float(pnl),
+                    "live_pnl_pct": live["live_pnl_pct"] if live else float(pnl_pct),
+                    "sip_runs_since_snapshot": live["sip_runs_since_snapshot"] if live else 0,
+                    "next_sip_date": live["next_sip_date"] if live else None,
+                    "is_provisional_sip_only": False,
                 }
             )
-    return {"count": len(rows), "holdings": rows}
+    # Append active new SIP-only tickers (e.g. ARKK, SNDK) not yet in the latest snapshot
+    for ns in mtm["new_sip_holdings"]:
+        rows.append(
+            {
+                "ticker": ns["ticker"],
+                "company_name": ns["company_name"],
+                "group": ns["group"],
+                "asset_class": ns["asset_class"],
+                "is_leveraged": False,
+                "currency": "USD",
+                "quantity": 0.0,
+                "invested": 0.0,
+                "market_value": 0.0,
+                "unrealised_pnl": 0.0,
+                "pnl_pct": 0.0,
+                "weight_pct": 0.0,
+                "snapshot_date": mtm["snapshot_date"],
+                "conviction": None,
+                "harvest_candidate": False,
+                "live_price": ns["live_price"],
+                "live_quantity": ns["est_sip_shares"],
+                "live_invested": ns["est_sip_invested_usd"],
+                "live_market_value": ns["live_market_value_usd"],
+                "live_unrealised_pnl": 0.0,
+                "live_pnl_pct": 0.0,
+                "sip_runs_since_snapshot": ns["sip_runs_since_snapshot"],
+                "next_sip_date": ns["next_sip_date"],
+                "is_provisional_sip_only": True,
+            }
+        )
+    return {
+        "count": len(rows),
+        "holdings": rows,
+        "mtm_summary": {
+            "as_of": mtm["as_of"],
+            "snapshot_date": mtm["snapshot_date"],
+            "quote_as_of": mtm["quote_as_of"],
+            "snapshot_total_usd": mtm["snapshot_total_usd"],
+            "live_mtm_total_usd": mtm["live_mtm_total_usd"],
+            "mtm_delta_usd": mtm["mtm_delta_usd"],
+            "est_sip_added_usd": mtm["est_sip_added_usd"],
+            "est_sip_runs_total": mtm["est_sip_runs_total"],
+        },
+        "sips": mtm["sip_summary"],
+    }
 
 
 def build_viz_performance(db: Session) -> dict[str, Any]:
@@ -316,6 +387,10 @@ def build_viz_router(auth_dep: Any) -> APIRouter:
     @router.get("/supervisor")
     def viz_supervisor(db: Annotated[Session, Depends(get_db)]) -> dict[str, Any]:
         return build_viz_supervisor(db)
+
+    @router.get("/sips")
+    def viz_sips(db: Annotated[Session, Depends(get_db)]) -> dict[str, Any]:
+        return compute_live_mtm_overlay(db)
 
     @router.post("/refresh")
     async def viz_refresh(db: Annotated[Session, Depends(get_db)]) -> dict[str, Any]:

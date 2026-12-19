@@ -1329,16 +1329,34 @@ def build_document_upload_handler(
                                 [[InlineKeyboardButton("🌐 View Multi-Asset Net Worth", callback_data="nav:assets")]]
                             )
                         except ValueError:
-                            msg = (
-                                f"⚠️ <b>Unrecognized Spreadsheet Format</b>\n{DIVIDER}\n"
-                                f"Could not detect headers in <code>{_esc(fname)}</code>.\n\n"
-                                "<b>Supported .xlsx / .csv uploads:</b>\n"
-                                "• INDmoney US Trades Report\n"
-                                "• INDmoney US Holdings Report\n"
-                                "• INDmoney US Stocks Tax Report (Summary / FSI / TR / FA / Form 67)\n"
-                                "• Indian Equities / Mutual Funds Holdings export"
-                            )
-                            buttons = None
+                            try:
+                                from investment_os.engines.sip_schedule import (
+                                    import_sip_schedule_csv,
+                                )
+
+                                sip_res = import_sip_schedule_csv(db, local_path)
+                                msg = (
+                                    f"💠 <b>Recurring SIP Schedule Imported</b>\n{DIVIDER}\n"
+                                    f"• File: <code>{_esc(fname)}</code>\n"
+                                    f"• Imported SIPs: <code>{sip_res['imported_count']}</code>\n"
+                                    f"• Tickers: <code>{_esc(', '.join(sip_res['tickers']))}</code>\n"
+                                    "<i>Run /sips to view your full schedule &amp; Live MTM overlay.</i>"
+                                )
+                                buttons = InlineKeyboardMarkup(
+                                    [[InlineKeyboardButton("📊 View Updated Portfolio", callback_data="nav:portfolio")]]
+                                )
+                            except ValueError:
+                                msg = (
+                                    f"⚠️ <b>Unrecognized Spreadsheet Format</b>\n{DIVIDER}\n"
+                                    f"Could not detect headers in <code>{_esc(fname)}</code>.\n\n"
+                                    "<b>Supported .xlsx / .csv uploads:</b>\n"
+                                    "• INDmoney US Trades Report\n"
+                                    "• INDmoney US Holdings Report\n"
+                                    "• INDmoney US Stocks Tax Report (Summary / FSI / TR / FA / Form 67)\n"
+                                    "• Indian Equities / Mutual Funds Holdings export\n"
+                                    "• Recurring SIP Schedule CSV (ticker,amount,currency,frequency,next_installment_date)"
+                                )
+                                buttons = None
 
         await update.effective_message.reply_text(msg, parse_mode=ParseMode.HTML, reply_markup=buttons)
 

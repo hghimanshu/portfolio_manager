@@ -7,16 +7,21 @@ structured directly for Chart.js / frontend dashboards.
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from investment_os.db.base import get_db
 from investment_os.db.models import (
+    CompanyFundamental,
     DataImport,
     Holding,
+    NewsEvent,
     PortfolioSnapshot,
     SecurityMaster,
     Transaction,
@@ -43,6 +48,14 @@ from investment_os.engines.risk import (
 )
 from investment_os.engines.sip_schedule import compute_live_mtm_overlay
 from investment_os.engines.supervisor import run_supervisor_audit
+from investment_os.engines.tax_filing import (
+    add_lrs_remittance,
+    build_schedule_fa_export,
+    compute_fifo_ltcg_countdown,
+    compute_lrs_tcs_summary,
+    delete_lrs_remittance,
+    render_schedule_fa_csv,
+)
 from investment_os.engines.thesis import load_all_theses
 
 
@@ -377,15 +390,76 @@ def build_viz_supervisor(db: Session) -> dict[str, Any]:
 
 
 def build_viz_quant(db: Session) -> dict[str, Any]:
-    """Benchmark PME (VOO/QQQ), 12-month SIP drift & tax-free rebalancer, and quant risk stats."""
+    """Benchmark PME (VOO/QQQ), 12-month SIP drift & tax-free rebalancer, quant risk & SEC/FMP research."""
     pme = compute_benchmark_pme(db)
     reb = compute_sip_drift_and_rebalance(db)
     stat = compute_statistical_risk_metrics(db)
+    sec_rows = (
+        db.query(NewsEvent)
+        .filter_by(event_type="sec_filing")
+        .order_by(NewsEvent.event_timestamp.desc())
+        .limit(12)
+        .all()
+    )
+    fund_rows = (
+        db.query(CompanyFundamental)
+        .order_by(CompanyFundamental.fetched_at.desc())
+        .limit(12)
+        .all()
+    )
+    seen_fund: set[str] = set()
+    fundamentals: list[dict[str, Any]] = []
+    for f in fund_rows:
+        if f.ticker in seen_fund:
+            continue
+        seen_fund.add(f.ticker)
+        fundamentals.append(
+            {
+                "ticker": f.ticker,
+                "period_end": f.period_end.isoformat(),
+                "period_type": f.period_type,
+                "revenue": float(f.revenue) if f.revenue is not None else None,
+                "net_income": float(f.net_income) if f.net_income is not None else None,
+                "eps": float(f.eps) if f.eps is not None else None,
+                "pe_ratio": float(f.pe_ratio) if f.pe_ratio is not None else None,
+            }
+        )
     return {
         "benchmark_pme": benchmark_report_to_dict(pme),
         "sip_rebalance": rebalance_report_to_dict(reb),
         "statistical_risk": stat.model_dump(mode="json"),
+        "sec_filings": [
+            {
+                "ticker": s.ticker,
+                "headline": s.headline,
+                "date": s.event_timestamp.date().isoformat(),
+                "url": s.source_url,
+            }
+            for s in sec_rows
+        ],
+        "fundamentals": fundamentals,
     }
+
+
+def build_viz_tax_filing(db: Session, calendar_year: int | None = None) -> dict[str, Any]:
+    """Tier 2 Tax Filing bundle: FIFO 24m LTCG countdown, LRS/20% TCS tracker, & Schedule FA Table A3."""
+    ltcg = compute_fifo_ltcg_countdown(db)
+    lrs = compute_lrs_tcs_summary(db)
+    fa = build_schedule_fa_export(db, calendar_year=calendar_year)
+    return {
+        "fifo_ltcg": ltcg.model_dump(mode="json"),
+        "lrs_tcs": lrs,
+        "schedule_fa": fa,
+    }
+
+
+class LrsCreateRequest(BaseModel):
+    remittance_date: date
+    amount_inr: Decimal
+    fx_rate: Decimal
+    tcs_paid_inr: Decimal = Decimal(0)
+    bank_fee_inr: Decimal = Decimal(0)
+    note: str = ""
 
 
 def build_viz_router(auth_dep: Any) -> APIRouter:
@@ -423,6 +497,54 @@ def build_viz_router(auth_dep: Any) -> APIRouter:
     @router.get("/quant")
     def viz_quant(db: Annotated[Session, Depends(get_db)]) -> dict[str, Any]:
         return build_viz_quant(db)
+
+    @router.get("/tax-filing")
+    def viz_tax_filing(
+        db: Annotated[Session, Depends(get_db)],
+        year: int | None = None,
+    ) -> dict[str, Any]:
+        return build_viz_tax_filing(db, calendar_year=year)
+
+    @router.get("/export/schedule-fa.csv")
+    def viz_export_schedule_fa_csv(
+        db: Annotated[Session, Depends(get_db)],
+        year: int | None = None,
+    ) -> Response:
+        export_data = build_schedule_fa_export(db, calendar_year=year)
+        csv_body = render_schedule_fa_csv(export_data)
+        cy = export_data["calendar_year"]
+        return Response(
+            content=csv_body,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="schedule_fa_CY{cy}.csv"'},
+        )
+
+    @router.post("/lrs")
+    def viz_add_lrs(
+        body: LrsCreateRequest,
+        db: Annotated[Session, Depends(get_db)],
+    ) -> dict[str, Any]:
+        try:
+            saved = add_lrs_remittance(
+                db,
+                remittance_date=body.remittance_date,
+                amount_inr=body.amount_inr,
+                fx_rate=body.fx_rate,
+                tcs_paid_inr=body.tcs_paid_inr,
+                bank_fee_inr=body.bank_fee_inr,
+                note=body.note,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"status": "ok", "entry": saved.model_dump(mode="json"), "summary": compute_lrs_tcs_summary(db)}
+
+    @router.delete("/lrs/{entry_id}")
+    def viz_delete_lrs(
+        entry_id: str,
+        db: Annotated[Session, Depends(get_db)],
+    ) -> dict[str, Any]:
+        removed = delete_lrs_remittance(db, entry_id)
+        return {"status": "ok" if removed else "not_found", "summary": compute_lrs_tcs_summary(db)}
 
     @router.post("/refresh")
     async def viz_refresh(db: Annotated[Session, Depends(get_db)]) -> dict[str, Any]:

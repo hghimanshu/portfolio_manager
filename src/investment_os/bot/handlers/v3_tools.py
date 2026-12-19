@@ -415,6 +415,107 @@ def build_v3_handlers(
             lines.append(f"▸ {esc(tip)}")
         await update.effective_message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
 
+    async def ltcg_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """FIFO 24-Month LTCG Holding-Period Countdown for all open US lots."""
+        from investment_os.engines.tax_filing import compute_fifo_ltcg_countdown
+
+        with session_factory() as db:
+            rep = compute_fifo_ltcg_countdown(db)
+        lines = [
+            f"💠 <b>FIFO {rep.holding_months_rule}-Month LTCG Countdown</b>\n{DIVIDER}",
+            f"▸ LTCG Eligible: <b><code>${rep.total_ltcg_value_usd:,.2f}</code></b>  |  STCG: <code>${rep.total_stcg_value_usd:,.2f}</code>",
+            f"▸ Lots Unlocking within 60d: <code>{rep.unlocking_within_60d_count}</code>\n",
+        ]
+        if rep.unlocking_soon_lots:
+            lines.append("<b>⏳ Unlocking Soon (Don't Sell Early!)</b>")
+            for lot in rep.unlocking_soon_lots[:6]:
+                lines.append(
+                    f"▸ <b>{esc(lot.ticker)}</b> · <code>{lot.remaining_qty}</code> sh · "
+                    f"<code>{lot.days_to_ltcg}d</code> left → <code>{lot.ltcg_unlock_date}</code>"
+                )
+            lines.append("")
+        lines.append("<b>By Ticker</b>")
+        for t in rep.by_ticker[:12]:
+            nxt = f"Next {t.next_unlock_date} ({t.days_to_next_unlock}d)" if t.next_unlock_date else "All LTCG"
+            lines.append(
+                f"▸ <b>{esc(t.ticker)}</b>: LTCG <code>${t.ltcg_value_usd:,.0f}</code> · "
+                f"STCG <code>${t.stcg_value_usd:,.0f}</code> · <i>{nxt}</i>"
+            )
+        lines.append(f"\n<i>{esc(rep.rule_source)}</i>")
+        await update.effective_message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+    async def lrs_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Show FY LRS Remittance & 20% TCS headroom tracker."""
+        from investment_os.engines.tax_filing import compute_lrs_tcs_summary
+
+        with session_factory() as db:
+            s = compute_lrs_tcs_summary(db)
+        status_icon = "🔴" if s["tcs_triggered"] else "🟢"
+        lines = [
+            f"💠 <b>LRS &amp; 20% TCS Tracker ({s['financial_year']})</b>\n{DIVIDER}",
+            f"{status_icon} Remitted FY: <b><code>₹{s['fy_remitted_inr']:,.0f}</code></b> / <code>₹{s['tcs_threshold_inr']:,.0f}</code> (<code>{s['used_pct']}%</code>)",
+            f"▸ Headroom before {s['tcs_rate_pct']:.0f}% TCS: <code>₹{s['headroom_before_tcs_inr']:,.0f}</code>",
+            f"▸ USD Remitted: <code>${s['fy_remitted_usd']:,.2f}</code>  |  TCS Paid: <code>₹{s['fy_tcs_paid_inr']:,.0f}</code>",
+            "\n<i>Log wire:</i> <code>/lrs_add 2026-12-19 100000 92.30 [tcs_inr]</code>",
+        ]
+        await update.effective_message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+    async def lrs_add_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Log an LRS bank remittance: /lrs_add YYYY-MM-DD AMOUNT_INR FX_RATE [TCS_INR]."""
+        from datetime import date as _date
+
+        from investment_os.engines.tax_filing import add_lrs_remittance
+
+        parts = (update.effective_message.text or "").strip().split()
+        if len(parts) < 4:
+            await update.effective_message.reply_text(
+                "🟡 Usage: <code>/lrs_add 2026-12-19 100000 92.30 [tcs_inr]</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        try:
+            dt = _date.fromisoformat(parts[1])
+            amt = Decimal(parts[2].replace(",", ""))
+            fx = Decimal(parts[3])
+            tcs = Decimal(parts[4].replace(",", "")) if len(parts) > 4 else Decimal(0)
+        except (ValueError, InvalidOperation):
+            await update.effective_message.reply_text("🔴 Invalid date, amount, or FX rate.", parse_mode=ParseMode.HTML)
+            return
+        with session_factory() as db:
+            saved = add_lrs_remittance(db, remittance_date=dt, amount_inr=amt, fx_rate=fx, tcs_paid_inr=tcs)
+        await update.effective_message.reply_text(
+            f"🟢 <b>LRS Wire Logged</b>\n{DIVIDER}\n"
+            f"▸ Date: <code>{saved.remittance_date}</code> · <code>₹{saved.amount_inr:,.0f}</code> @ <code>₹{saved.fx_rate}/$</code> = <code>${saved.usd_received:,.2f}</code>",
+            parse_mode=ParseMode.HTML,
+        )
+
+    async def export_fa_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Generate & send CA-ready Calendar-Year Schedule FA CSV directly in Telegram."""
+        import io
+
+        from investment_os.engines.tax_filing import (
+            build_schedule_fa_export,
+            render_schedule_fa_csv,
+        )
+
+        parts = (update.effective_message.text or "").strip().split()
+        cy = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+        with session_factory() as db:
+            data = build_schedule_fa_export(db, calendar_year=cy)
+        csv_text = render_schedule_fa_csv(data)
+        year = data["calendar_year"]
+        bio = io.BytesIO(csv_text.encode("utf-8"))
+        bio.name = f"schedule_fa_CY{year}.csv"
+        await update.effective_message.reply_document(
+            document=bio,
+            filename=f"schedule_fa_CY{year}.csv",
+            caption=(
+                f"🧾 ITR-2 Schedule FA (Table A3 · CY {year}) — {data['count']} US securities\n"
+                f"FX Basis: {data['fx_basis']} (@ ₹{data['fx_rate_used']}/$)\n"
+                "Provisional working paper — review with your Chartered Accountant before filing."
+            ),
+        )
+
     return {
         "supervisor": supervisor_cmd,
         "alert_price": alert_price_cmd,
@@ -426,4 +527,8 @@ def build_v3_handlers(
         "sip_remove": sip_remove_cmd,
         "alpha": alpha_cmd,
         "rebalance": rebalance_cmd,
+        "ltcg": ltcg_cmd,
+        "lrs": lrs_cmd,
+        "lrs_add": lrs_add_cmd,
+        "export_fa": export_fa_cmd,
     }

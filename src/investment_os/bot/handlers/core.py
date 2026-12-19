@@ -73,11 +73,13 @@ def build_core_handlers(session_factory: Callable[[], Session], redis_client=Non
                 '• /simulate — Preview risk &amp; tax impact before buying/selling',
                 '• /review · /daily · /weekly — Executive AI &amp; scheduled reports',
             ])}\n\n"
-            f"{section('⚙️ Data &amp; Controls', [
-                '• /journal <code>TICKER note</code> — Log trade thesis for review',
-                '• /reprice_mf — Refresh Indian MFs from live AMFI NAVs',
-                '• /confirm_splits · /set_profile · /data_status · /agent_status',
-                '• /pause_all · /resume_all — Pause or resume auto-reports',
+            f"{section('⚙️ Mission Control, Alerts &amp; Thesis', [
+                '• /supervisor — Live 9-agent &amp; feed Watchdog Mission Control',
+                '• /alert_price — Custom price &amp; USD/INR alerts (or just ask in chat!)',
+                '• /thesis · /thesis_set — Living Bull/Bear/Invalidation tracker',
+                '• /earnings_brief — 3-tab Pre-Earnings risk &amp; prep card',
+                '• /journal <code>TICKER note</code> · /reprice_mf · /set_profile',
+                '• /confirm_splits · /data_status · /pause_all · /resume_all',
             ])}"
         )
         await update.effective_message.reply_text(

@@ -256,11 +256,15 @@ const DATA = {data_json};
 const THEMES = {{
   dark: {{
     accent:'#14B8A6', mint:'#34D399', teal:'#0D9488', deep:'#0F766E', slate:'#475569',
-    amber:'#FBBF24', coral:'#F87171', grid:'#273449', text:'#94A3B8', card:'#182235', area:'rgba(20,184,166,0.14)'
+    amber:'#FBBF24', coral:'#F87171', grid:'#273449', text:'#94A3B8', card:'#182235', area:'rgba(20,184,166,0.14)',
+    donut:['#14B8A6', '#D4A853', '#6366F1', '#64748B', '#38BDF8', '#E29578'],
+    goal:['#475569', '#334155', '#3B6E75', '#25968B', '#14B8A6']
   }},
   light: {{
     accent:'#2B7A6B', mint:'#1F8A5B', teal:'#4A9A8A', deep:'#1E5B50', slate:'#A8A29E',
-    amber:'#C77D2B', coral:'#C84B4B', grid:'#E6E3DC', text:'#78716C', card:'#FFFFFF', area:'rgba(43,122,107,0.12)'
+    amber:'#C77D2B', coral:'#C84B4B', grid:'#E6E3DC', text:'#78716C', card:'#FFFFFF', area:'rgba(43,122,107,0.12)',
+    donut:['#2B7A6B', '#C9973E', '#4F5D8C', '#8C857B', '#5B8FA8', '#C46D6D'],
+    goal:['#A8A29E', '#9CA3AF', '#6B9A90', '#458B7D', '#2B7A6B']
   }},
 }};
 let currentTheme = document.documentElement.getAttribute('data-theme') || 'dark';
@@ -315,7 +319,7 @@ function buildAllCharts() {{
     type: 'doughnut',
     data: {{
       labels: buckets.map(b => `${{b.label}} (${{b.weight_pct}}%)`),
-      datasets: [{{ data: buckets.map(b => b.value_inr), backgroundColor: [C.accent, C.mint, C.teal, C.deep, C.amber, C.coral], borderColor: C.card, borderWidth: 2 }}]
+      datasets: [{{ data: buckets.map(b => b.value_inr), backgroundColor: C.donut, borderColor: C.card, borderWidth: 2 }}]
     }},
     options: {{ responsive:true, maintainAspectRatio:false, cutout:'64%', plugins:{{ legend:{{ position:'right' }} }} }}
   }}));
@@ -345,7 +349,7 @@ function buildAllCharts() {{
     type: 'bar',
     data: {{
       labels: ['Current', '12% CAGR', '15% CAGR', '18% CAGR', 'Target'],
-      datasets: [{{ label:'₹ Crore', data: [g.current_inr, g.projected_12pct_inr, g.projected_15pct_inr, g.projected_18pct_inr, g.target_inr].map(v => +(v/1e7).toFixed(2)), backgroundColor: [C.slate, C.deep, C.teal, C.mint, C.accent], borderRadius: 6 }}]
+      datasets: [{{ label:'₹ Crore', data: [g.current_inr, g.projected_12pct_inr, g.projected_15pct_inr, g.projected_18pct_inr, g.target_inr].map(v => +(v/1e7).toFixed(2)), backgroundColor: C.goal, borderRadius: 6 }}]
     }},
     options: {{ responsive:true, maintainAspectRatio:false, plugins:{{ legend:{{ display:false }} }} }}
   }}));

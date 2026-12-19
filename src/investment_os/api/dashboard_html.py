@@ -15,66 +15,86 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Investment OS — Obsidian Mint Dashboard</title>
+  <title>Investment OS — Dashboard</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <script>
+    (function() {{
+      const saved = localStorage.getItem('invos_theme') || 'dark';
+      document.documentElement.setAttribute('data-theme', saved);
+    }})();
+  </script>
   <style>
+    /* Theme 4 (Dark): Midnight Slate & Soft Teal */
     :root {{
-      --bg:#070D12; --card:#0D161D; --elev:#13202A; --border:#1C2F3B;
-      --accent:#2DD4BF; --mint:#34D399; --teal:#0F766E; --amber:#FBBF24; --coral:#FB7185;
-      --text:#F0FDFA; --muted:#8BA3B0;
+      --bg:#0F172A; --card:#182235; --elev:#1E293B; --border:#273449;
+      --accent:#14B8A6; --accent-soft:rgba(20,184,166,0.14); --accent-hover:rgba(20,184,166,0.22);
+      --mint:#34D399; --teal:#0D9488; --amber:#FBBF24; --coral:#F87171;
+      --text:#F8FAFC; --muted:#94A3B8; --shadow:none;
+      --row-hover:rgba(148,163,184,0.06); --cat-bg:rgba(20,184,166,0.08);
+    }}
+    /* Theme 3 (Light): Warm Sand & Eucalyptus */
+    html[data-theme="light"] {{
+      --bg:#F8F7F4; --card:#FFFFFF; --elev:#F2F0EB; --border:#E6E3DC;
+      --accent:#2B7A6B; --accent-soft:#E3F0EC; --accent-hover:#D2E7E0;
+      --mint:#1F8A5B; --teal:#2B7A6B; --amber:#C77D2B; --coral:#C84B4B;
+      --text:#1C1917; --muted:#78716C; --shadow:0 1px 3px rgba(28,25,23,0.05);
+      --row-hover:rgba(28,25,23,0.03); --cat-bg:#F2F0EB;
     }}
     * {{ box-sizing:border-box; }}
-    body {{ font-family:-apple-system,BlinkMacSystemFont,'Inter',sans-serif; background:var(--bg); color:var(--text); margin:0; padding:20px; }}
+    body {{ font-family:-apple-system,BlinkMacSystemFont,'Inter',sans-serif; background:var(--bg); color:var(--text); margin:0; padding:22px; transition:background .18s ease, color .18s ease; }}
     .wrap {{ max-width:1180px; margin:0 auto; }}
-    .topbar {{ display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; margin-bottom:18px; }}
-    .brand {{ display:flex; align-items:center; gap:10px; font-size:22px; font-weight:700; letter-spacing:-.02em; }}
-    .badge {{ background:rgba(45,212,191,0.12); color:var(--accent); border:1px solid rgba(45,212,191,0.3); padding:4px 12px; border-radius:99px; font-size:12px; font-weight:500; }}
+    .topbar {{ display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; margin-bottom:20px; }}
+    .brand {{ display:flex; align-items:center; gap:10px; font-size:20px; font-weight:700; letter-spacing:-.02em; }}
+    .brand-dot {{ width:10px; height:10px; border-radius:99px; background:var(--accent); display:inline-block; }}
+    .badge {{ background:var(--accent-soft); color:var(--accent); border:1px solid transparent; padding:4px 11px; border-radius:99px; font-size:12px; font-weight:500; }}
     .tabs {{ display:flex; gap:8px; flex-wrap:wrap; margin-bottom:20px; border-bottom:1px solid var(--border); padding-bottom:12px; }}
-    .tab-btn {{ background:var(--card); color:var(--muted); border:1px solid var(--border); padding:9px 16px; border-radius:10px; cursor:pointer; font-size:13px; font-weight:600; transition:all .15s; }}
-    .tab-btn:hover {{ color:var(--text); border-color:var(--accent); }}
-    .tab-btn.active {{ background:rgba(45,212,191,0.14); color:var(--accent); border-color:var(--accent); }}
+    .tab-btn {{ background:transparent; color:var(--muted); border:1px solid transparent; padding:8px 15px; border-radius:9px; cursor:pointer; font-size:13px; font-weight:600; transition:all .15s; }}
+    .tab-btn:hover {{ color:var(--text); background:var(--elev); }}
+    .tab-btn.active {{ background:var(--accent-soft); color:var(--accent); border-color:transparent; }}
     .tab-panel {{ display:none; }}
     .tab-panel.active {{ display:block; }}
     .grid-4 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; margin-bottom:18px; }}
     .grid-2 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(360px,1fr)); gap:16px; margin-bottom:18px; }}
-    .card {{ background:var(--card); border:1px solid var(--border); border-radius:14px; padding:18px; }}
-    .card h3 {{ margin:0 0 12px 0; color:var(--accent); font-size:12px; text-transform:uppercase; letter-spacing:.08em; }}
-    .k {{ font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; }}
-    .v {{ font-size:24px; font-weight:700; margin-top:6px; }}
+    .card {{ background:var(--card); border:1px solid var(--border); border-radius:14px; padding:18px; box-shadow:var(--shadow); }}
+    .card h3 {{ margin:0 0 12px 0; color:var(--muted); font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.07em; }}
+    .k {{ font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; font-weight:600; }}
+    .v {{ font-size:24px; font-weight:700; margin-top:6px; color:var(--text); font-variant-numeric:tabular-nums; letter-spacing:-.02em; }}
     .sub {{ font-size:12px; color:var(--muted); margin-top:4px; }}
     .chart-box {{ position:relative; height:260px; width:100%; }}
     .pos {{ color:var(--mint); }} .warn {{ color:var(--amber); }} .neg {{ color:var(--coral); }} .acc {{ color:var(--accent); }}
     .pills {{ display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; }}
     .pill {{ font-size:12px; padding:5px 11px; border-radius:99px; border:1px solid var(--border); background:var(--elev); color:var(--text); text-decoration:none; }}
-    .pill-ok {{ color:var(--mint); border-color:rgba(52,211,153,0.35); }}
-    .pill-warn {{ color:var(--amber); border-color:rgba(251,191,36,0.35); }}
-    .pill-err {{ color:var(--coral); border-color:rgba(251,113,133,0.35); }}
+    .pill-ok {{ color:var(--mint); border-color:var(--border); background:var(--accent-soft); }}
+    .pill-warn {{ color:var(--amber); border-color:var(--border); }}
+    .pill-err {{ color:var(--coral); border-color:var(--border); }}
     .controls {{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:12px; }}
-    .filter-btn {{ background:var(--elev); color:var(--muted); border:1px solid var(--border); padding:6px 12px; border-radius:8px; cursor:pointer; font-size:12px; transition:all .12s; }}
+    .filter-btn {{ background:var(--elev); color:var(--muted); border:1px solid var(--border); padding:6px 12px; border-radius:8px; cursor:pointer; font-size:12px; font-weight:500; transition:all .12s; }}
     .filter-btn:hover {{ color:var(--text); border-color:var(--accent); }}
-    .filter-btn.active {{ color:var(--accent); border-color:var(--accent); background:rgba(45,212,191,0.12); }}
+    .filter-btn.active {{ color:var(--accent); border-color:var(--accent); background:var(--accent-soft); }}
     .search-in, .sort-sel {{ background:var(--elev); color:var(--text); border:1px solid var(--border); padding:6px 12px; border-radius:8px; font-size:12px; }}
     .search-in {{ min-width:190px; flex:1; max-width:280px; }}
     .search-in:focus, .sort-sel:focus {{ outline:none; border-color:var(--accent); }}
     .summary-strip {{ display:flex; flex-wrap:wrap; gap:16px; align-items:center; background:var(--elev); border:1px solid var(--border); border-radius:10px; padding:10px 14px; margin-bottom:14px; font-size:13px; }}
-    .cat-header {{ background:rgba(45,212,191,0.07); color:var(--accent); font-weight:700; font-size:12px; text-transform:uppercase; letter-spacing:.05em; }}
+    .cat-header {{ background:var(--cat-bg); color:var(--text); font-weight:700; font-size:12px; letter-spacing:.03em; }}
     .cat-header td {{ padding:9px 8px; border-bottom:1px solid var(--border); }}
-    .action-btn {{ background:rgba(45,212,191,0.14); color:var(--accent); border:1px solid var(--accent); padding:7px 14px; border-radius:8px; cursor:pointer; font-size:12px; font-weight:600; }}
-    .action-btn:hover {{ background:rgba(45,212,191,0.24); }}
+    .action-btn {{ background:var(--accent); color:#FFFFFF; border:1px solid transparent; padding:7px 14px; border-radius:8px; cursor:pointer; font-size:12px; font-weight:600; transition:opacity .12s; }}
+    .action-btn:hover {{ opacity:0.9; }}
     .action-btn:disabled {{ opacity:0.5; cursor:wait; }}
-    table {{ width:100%; border-collapse:collapse; font-size:13px; }}
+    .theme-btn {{ background:var(--card); color:var(--text); border:1px solid var(--border); padding:6px 12px; border-radius:99px; cursor:pointer; font-size:12px; font-weight:600; transition:all .15s; }}
+    .theme-btn:hover {{ border-color:var(--accent); color:var(--accent); }}
+    table {{ width:100%; border-collapse:collapse; font-size:13px; font-variant-numeric:tabular-nums; }}
     th {{ color:var(--muted); font-weight:600; font-size:11px; text-transform:uppercase; letter-spacing:.05em; }}
     th,td {{ text-align:left; padding:10px 8px; border-bottom:1px solid var(--border); }}
-    tr:hover {{ background:rgba(45,212,191,0.04); }}
+    tr:hover {{ background:var(--row-hover); }}
     .agent-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:10px; }}
     .agent-item {{ background:var(--elev); border:1px solid var(--border); border-radius:10px; padding:12px; }}
     .agent-name {{ font-weight:600; font-size:13px; }}
     .agent-meta {{ font-size:12px; color:var(--muted); margin-top:4px; }}
     .top-right {{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; }}
-    .modal-backdrop {{ display:none; position:fixed; inset:0; background:rgba(4,9,13,0.78); backdrop-filter:blur(4px); z-index:999; align-items:center; justify-content:center; padding:16px; }}
+    .modal-backdrop {{ display:none; position:fixed; inset:0; background:rgba(15,23,42,0.72); backdrop-filter:blur(4px); z-index:999; align-items:center; justify-content:center; padding:16px; }}
     .modal-backdrop.open {{ display:flex; }}
-    .modal-card {{ background:var(--card); border:1px solid var(--accent); border-radius:14px; padding:22px; max-width:420px; width:100%; box-shadow:0 20px 50px rgba(0,0,0,0.6); }}
-    .modal-card h3 {{ margin:0 0 8px 0; color:var(--accent); font-size:14px; text-transform:uppercase; letter-spacing:.06em; }}
+    .modal-card {{ background:var(--card); border:1px solid var(--border); border-radius:14px; padding:22px; max-width:420px; width:100%; box-shadow:0 20px 50px rgba(0,0,0,0.35); }}
+    .modal-card h3 {{ margin:0 0 8px 0; color:var(--text); font-size:15px; font-weight:700; }}
     .modal-in {{ width:100%; background:var(--elev); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:10px 12px; font-size:13px; margin:12px 0; }}
     .modal-in:focus {{ outline:none; border-color:var(--accent); }}
     .modal-actions {{ display:flex; justify-content:flex-end; gap:8px; margin-top:8px; }}
@@ -83,8 +103,9 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
 <body>
 <div class="wrap">
   <div class="topbar">
-    <div class="brand">💠 Investment OS <span class="badge">Read-Only · Zero Trading Permissions</span></div>
+    <div class="brand"><span class="brand-dot"></span> Investment OS <span class="badge">Read-Only · Zero Trading Permissions</span></div>
     <div class="top-right">
+      <button id="themeToggleBtn" class="theme-btn" title="Switch Light / Dark theme"></button>
       <button id="authToggleBtn" class="action-btn" style="display:none"></button>
       <div id="topStatusPill" class="pill"></div>
     </div>
@@ -232,9 +253,30 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
 
 <script>
 const DATA = {data_json};
-const C = {{ accent:'#2DD4BF', mint:'#34D399', teal:'#14B8A6', deep:'#0F766E', slate:'#475569', amber:'#FBBF24', coral:'#FB7185', grid:'#1C2F3B', text:'#8BA3B0' }};
+const THEMES = {{
+  dark: {{
+    accent:'#14B8A6', mint:'#34D399', teal:'#0D9488', deep:'#0F766E', slate:'#475569',
+    amber:'#FBBF24', coral:'#F87171', grid:'#273449', text:'#94A3B8', card:'#182235', area:'rgba(20,184,166,0.14)',
+    donut:['#14B8A6', '#D4A853', '#6366F1', '#64748B', '#38BDF8', '#E29578'],
+    goal:['#475569', '#334155', '#3B6E75', '#25968B', '#14B8A6']
+  }},
+  light: {{
+    accent:'#2B7A6B', mint:'#1F8A5B', teal:'#4A9A8A', deep:'#1E5B50', slate:'#A8A29E',
+    amber:'#C77D2B', coral:'#C84B4B', grid:'#E6E3DC', text:'#78716C', card:'#FFFFFF', area:'rgba(43,122,107,0.12)',
+    donut:['#2B7A6B', '#C9973E', '#4F5D8C', '#8C857B', '#5B8FA8', '#C46D6D'],
+    goal:['#A8A29E', '#9CA3AF', '#6B9A90', '#458B7D', '#2B7A6B']
+  }},
+}};
+let currentTheme = document.documentElement.getAttribute('data-theme') || 'dark';
+let C = THEMES[currentTheme] || THEMES.dark;
 const fmtINR = n => '₹' + Math.round(n || 0).toLocaleString('en-IN');
 const fmtUSD = n => '$' + Number(n || 0).toLocaleString('en-US', {{minimumFractionDigits:2, maximumFractionDigits:2}});
+
+const themeBtn = document.getElementById('themeToggleBtn');
+function syncThemeButton() {{
+  themeBtn.textContent = currentTheme === 'light' ? '🌙 Dark' : '☀️ Light';
+}}
+syncThemeButton();
 
 // Tab navigation
 document.querySelectorAll('.tab-btn').forEach(btn => {{
@@ -258,72 +300,92 @@ const mtmOv = ov.live_mtm || {{}};
 const deltaSign = (mtmOv.mtm_delta_usd || 0) >= 0 ? '+' : '';
 const deltaCls = (mtmOv.mtm_delta_usd || 0) >= 0 ? 'pos' : 'neg';
 document.getElementById('kpiRow').innerHTML = `
-  <div class="card"><div class="k">Live Est. Net Worth (INR)</div><div class="v acc">${{fmtINR(ov.live_net_worth_inr || ov.net_worth_inr)}}</div><div class="sub">Snapshot ${{fmtINR(ov.net_worth_inr)}} · US MTM <span class="${{deltaCls}}">${{deltaSign}}${{fmtUSD(mtmOv.mtm_delta_usd || 0)}}</span> (@ ₹${{ov.usd_inr_rate}}/$)</div></div>
-  <div class="card"><div class="k">Active SIP Commitment</div><div class="v pos">${{fmtINR(mtmOv.monthly_sip_inr || 0)}}/mo</div><div class="sub">${{mtmOv.active_sip_count || 0}} active SIPs · +${{mtmOv.est_sip_runs_total || 0}} est. run(s) since ${{mtmOv.snapshot_date || '—'}}</div></div>
+  <div class="card"><div class="k">Live Est. Net Worth (INR)</div><div class="v">${{fmtINR(ov.live_net_worth_inr || ov.net_worth_inr)}}</div><div class="sub">Snapshot ${{fmtINR(ov.net_worth_inr)}} · US MTM <span class="${{deltaCls}}">${{deltaSign}}${{fmtUSD(mtmOv.mtm_delta_usd || 0)}}</span> (@ ₹${{ov.usd_inr_rate}}/$)</div></div>
+  <div class="card"><div class="k">Active SIP Commitment</div><div class="v">${{fmtINR(mtmOv.monthly_sip_inr || 0)}}/mo</div><div class="sub">${{mtmOv.active_sip_count || 0}} active SIPs · +${{mtmOv.est_sip_runs_total || 0}} est. run(s) since ${{mtmOv.snapshot_date || '—'}}</div></div>
   <div class="card"><div class="k">Provisional US XIRR</div><div class="v ${{ov.xirr_pct >= 0 ? 'pos' : 'neg'}}">${{ov.xirr_pct !== null ? (ov.xirr_pct >= 0 ? '+' : '') + ov.xirr_pct.toFixed(2) + '% p.a.' : 'UNAVAILABLE'}}</div><div class="sub">Eff. N ${{ov.effective_positions_n}} / ${{ov.positions_count}} · Lev ${{ov.leverage_multiplier}}x</div></div>
   <div class="card"><div class="k">US Estate Tax ($60k Limit)</div><div class="v">${{ov.estate_tax_used_pct}}% used</div><div class="sub">${{fmtUSD(ov.estate_tax_headroom_usd)}} headroom · Goal ${{ov.goal.target_year}}</div></div>
 `;
 
-Chart.defaults.color = C.text;
-Chart.defaults.borderColor = C.grid;
+let charts = [];
+function buildAllCharts() {{
+  charts.forEach(ch => ch.destroy());
+  charts = [];
+  C = THEMES[currentTheme] || THEMES.dark;
+  Chart.defaults.color = C.text;
+  Chart.defaults.borderColor = C.grid;
 
-// 1. Allocation Donut
-const buckets = DATA.allocation.buckets || [];
-new Chart(document.getElementById('allocChart'), {{
-  type: 'doughnut',
-  data: {{
-    labels: buckets.map(b => `${{b.label}} (${{b.weight_pct}}%)`),
-    datasets: [{{ data: buckets.map(b => b.value_inr), backgroundColor: [C.accent, C.mint, C.teal, C.deep, C.amber, C.coral], borderColor: '#0D161D', borderWidth: 2 }}]
-  }},
-  options: {{ responsive:true, maintainAspectRatio:false, cutout:'64%', plugins:{{ legend:{{ position:'right' }} }} }}
-}});
+  const buckets = DATA.allocation.buckets || [];
+  charts.push(new Chart(document.getElementById('allocChart'), {{
+    type: 'doughnut',
+    data: {{
+      labels: buckets.map(b => `${{b.label}} (${{b.weight_pct}}%)`),
+      datasets: [{{ data: buckets.map(b => b.value_inr), backgroundColor: C.donut, borderColor: C.card, borderWidth: 2 }}]
+    }},
+    options: {{ responsive:true, maintainAspectRatio:false, cutout:'64%', plugins:{{ legend:{{ position:'right' }} }} }}
+  }}));
 
-// 2. P&L Attribution Horizontal Bar
-const pnl = DATA.performance.pnl_attribution || [];
-new Chart(document.getElementById('pnlChart'), {{
-  type: 'bar',
-  data: {{
-    labels: pnl.map(p => p.ticker),
-    datasets: [{{ label:'Unrealised P&L ($)', data: pnl.map(p => p.pnl_usd), backgroundColor: pnl.map(p => p.pnl_usd >= 0 ? C.mint : C.coral), borderRadius: 6 }}]
-  }},
-  options: {{ indexAxis:'y', responsive:true, maintainAspectRatio:false, plugins:{{ legend:{{ display:false }} }} }}
-}});
+  const pnl = DATA.performance.pnl_attribution || [];
+  charts.push(new Chart(document.getElementById('pnlChart'), {{
+    type: 'bar',
+    data: {{
+      labels: pnl.map(p => p.ticker),
+      datasets: [{{ label:'Unrealised P&L ($)', data: pnl.map(p => p.pnl_usd), backgroundColor: pnl.map(p => p.pnl_usd >= 0 ? C.mint : C.coral), borderRadius: 6 }}]
+    }},
+    options: {{ indexAxis:'y', responsive:true, maintainAspectRatio:false, plugins:{{ legend:{{ display:false }} }} }}
+  }}));
 
-// 3. Cumulative Invested Cashflow Area
-const flows = DATA.performance.monthly_flows || [];
-new Chart(document.getElementById('flowChart'), {{
-  type: 'line',
-  data: {{
-    labels: flows.map(f => f.month),
-    datasets: [{{ label:'Cumulative Invested ($)', data: flows.map(f => f.cumulative_net_usd), borderColor: C.accent, backgroundColor:'rgba(45,212,191,0.14)', fill:true, tension:0.3 }}]
-  }},
-  options: {{ responsive:true, maintainAspectRatio:false }}
-}});
+  const flows = DATA.performance.monthly_flows || [];
+  charts.push(new Chart(document.getElementById('flowChart'), {{
+    type: 'line',
+    data: {{
+      labels: flows.map(f => f.month),
+      datasets: [{{ label:'Cumulative Invested ($)', data: flows.map(f => f.cumulative_net_usd), borderColor: C.accent, backgroundColor: C.area, fill:true, tension:0.3 }}]
+    }},
+    options: {{ responsive:true, maintainAspectRatio:false }}
+  }}));
 
-// 4. 2030 Goal Trajectory
-const g = ov.goal;
-new Chart(document.getElementById('goalChart'), {{
-  type: 'bar',
-  data: {{
-    labels: ['Current', '12% CAGR', '15% CAGR', '18% CAGR', 'Target'],
-    datasets: [{{ label:'₹ Crore', data: [g.current_inr, g.projected_12pct_inr, g.projected_15pct_inr, g.projected_18pct_inr, g.target_inr].map(v => +(v/1e7).toFixed(2)), backgroundColor: [C.slate, C.deep, C.teal, C.mint, C.accent], borderRadius: 6 }}]
-  }},
-  options: {{ responsive:true, maintainAspectRatio:false, plugins:{{ legend:{{ display:false }} }} }}
-}});
+  const g = ov.goal;
+  charts.push(new Chart(document.getElementById('goalChart'), {{
+    type: 'bar',
+    data: {{
+      labels: ['Current', '12% CAGR', '15% CAGR', '18% CAGR', 'Target'],
+      datasets: [{{ label:'₹ Crore', data: [g.current_inr, g.projected_12pct_inr, g.projected_15pct_inr, g.projected_18pct_inr, g.target_inr].map(v => +(v/1e7).toFixed(2)), backgroundColor: C.goal, borderRadius: 6 }}]
+    }},
+    options: {{ responsive:true, maintainAspectRatio:false, plugins:{{ legend:{{ display:false }} }} }}
+  }}));
 
-// 5. Theme Clusters Grouped Bar
-const clusters = DATA.allocation.clusters || [];
-new Chart(document.getElementById('clusterChart'), {{
-  type: 'bar',
-  data: {{
-    labels: clusters.map(c => c.name),
-    datasets: [
-      {{ label:'Actual %', data: clusters.map(c => c.raw_weight_pct), backgroundColor: C.accent, borderRadius: 5 }},
-      {{ label:'Leverage-Adjusted %', data: clusters.map(c => c.leverage_adjusted_pct), backgroundColor: C.amber, borderRadius: 5 }}
-    ]
-  }},
-  options: {{ responsive:true, maintainAspectRatio:false }}
+  const clusters = DATA.allocation.clusters || [];
+  charts.push(new Chart(document.getElementById('clusterChart'), {{
+    type: 'bar',
+    data: {{
+      labels: clusters.map(c => c.name),
+      datasets: [
+        {{ label:'Actual %', data: clusters.map(c => c.raw_weight_pct), backgroundColor: C.accent, borderRadius: 5 }},
+        {{ label:'Leverage-Adjusted %', data: clusters.map(c => c.leverage_adjusted_pct), backgroundColor: C.amber, borderRadius: 5 }}
+      ]
+    }},
+    options: {{ responsive:true, maintainAspectRatio:false }}
+  }}));
+
+  const qd = (DATA.tax.quarterly_dividends_inr || []);
+  charts.push(new Chart(document.getElementById('divChart'), {{
+    type: 'bar',
+    data: {{
+      labels: qd.length ? qd.map(q => q.quarter) : ['No Tax Report Imported'],
+      datasets: [{{ label:'Dividend Income (₹)', data: qd.length ? qd.map(q => q.inr) : [0], backgroundColor: C.accent, borderRadius: 6 }}]
+    }},
+    options: {{ responsive:true, maintainAspectRatio:false, plugins:{{ legend:{{ display:false }} }} }}
+  }}));
+}}
+
+themeBtn.addEventListener('click', () => {{
+  currentTheme = currentTheme === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', currentTheme);
+  localStorage.setItem('invos_theme', currentTheme);
+  syncThemeButton();
+  buildAllCharts();
 }});
+buildAllCharts();
 
 // Risk & Correlations
 document.getElementById('riskList').innerHTML = (DATA.allocation.warnings || []).length
@@ -573,20 +635,11 @@ document.getElementById('refreshAgentsBtn').addEventListener('click', async (e) 
 // Tax Tab
 const tx = DATA.tax;
 document.getElementById('taxKpis').innerHTML = `
-  <div class="card"><div class="k">US Dividends (${{tx.tax_year}})</div><div class="v acc">${{fmtINR(tx.dividend_total_inr)}}</div><div class="sub">${{fmtUSD(tx.dividend_total_usd)}}</div></div>
+  <div class="card"><div class="k">US Dividends (${{tx.tax_year}})</div><div class="v">${{fmtINR(tx.dividend_total_inr)}}</div><div class="sub">${{fmtUSD(tx.dividend_total_usd)}}</div></div>
   <div class="card"><div class="k">Form 67 US Tax Credit</div><div class="v pos">${{fmtINR(tx.us_tax_withheld_inr)}}</div><div class="sub">${{fmtUSD(tx.us_tax_withheld_usd)}} withheld</div></div>
   <div class="card"><div class="k">Realised Capital Gains</div><div class="v">${{fmtINR(tx.capital_gain_st_inr + tx.capital_gain_lt_inr)}}</div><div class="sub">ST ${{fmtINR(tx.capital_gain_st_inr)}} · LT ${{fmtINR(tx.capital_gain_lt_inr)}}</div></div>
   <div class="card"><div class="k">Schedule FA Scope</div><div class="v">${{tx.fa_a3_lot_count}} lots</div><div class="sub">${{tx.fa_a2_count}} custodial account(s)</div></div>
 `;
-const qd = tx.quarterly_dividends_inr || [];
-new Chart(document.getElementById('divChart'), {{
-  type: 'bar',
-  data: {{
-    labels: qd.length ? qd.map(q => q.quarter) : ['No Tax Report Imported'],
-    datasets: [{{ label:'Dividend Income (₹)', data: qd.length ? qd.map(q => q.inr) : [0], backgroundColor: C.accent, borderRadius: 6 }}]
-  }},
-  options: {{ responsive:true, maintainAspectRatio:false, plugins:{{ legend:{{ display:false }} }} }}
-}});
 document.getElementById('harvestBody').innerHTML = (tx.harvest_candidates || []).map(c =>
   `<tr><td><b>${{c.ticker}}</b></td><td class="neg">-${{fmtUSD(c.loss_usd)}}</td><td class="neg">-${{fmtINR(c.loss_inr)}}</td></tr>`
 ).join('') || '<tr><td colspan="3" class="sub">No harvestable losses &gt; $25.</td></tr>';

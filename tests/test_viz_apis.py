@@ -57,9 +57,11 @@ def test_all_viz_apis_and_interactive_dashboard(db_session, tmp_path):
 
         r_dash = client.get("/dashboard")
         assert r_dash.status_code == 200
-        assert "Obsidian Mint Dashboard" in r_dash.text
+        assert "Investment OS" in r_dash.text
         assert "chart.js" in r_dash.text
-        assert "#2DD4BF" in r_dash.text
+        assert "#14B8A6" in r_dash.text
+        assert "#2B7A6B" in r_dash.text
+        assert "themeToggleBtn" in r_dash.text
         assert "/api/viz/overview" in r_dash.text
     finally:
         app.dependency_overrides.clear()

@@ -317,4 +317,21 @@ def build_viz_router(auth_dep: Any) -> APIRouter:
     def viz_supervisor(db: Annotated[Session, Depends(get_db)]) -> dict[str, Any]:
         return build_viz_supervisor(db)
 
+    @router.post("/refresh")
+    async def viz_refresh(db: Annotated[Session, Depends(get_db)]) -> dict[str, Any]:
+        """Sync live market quotes/FX/news and run all 9 specialist agents (read-only research)."""
+        from investment_os.agents.specialists import run_all_agents
+        from investment_os.core.config import get_settings
+        from investment_os.providers.sync import sync_phase1_market_data
+
+        cfg = get_settings()
+        sync_res = await sync_phase1_market_data(db, cfg)
+        agent_res = run_all_agents(db, trigger="dashboard_refresh")
+        return {
+            "status": "ok",
+            "sync": sync_res,
+            "agents": {k: v.status for k, v in agent_res.items()},
+            "supervisor": build_viz_supervisor(db),
+        }
+
     return router

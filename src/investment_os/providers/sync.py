@@ -205,33 +205,38 @@ async def sync_fundamentals_and_filings(db: Session, settings: Settings) -> dict
     fundamentals_saved = 0
     filings_saved = 0
     errors: list[str] = []
-    today = datetime.now(UTC).date()
 
     if settings.fmp_api_key:
         fmp = FmpProvider(settings.fmp_api_key)
         for ticker in in_scope:
             try:
-                snap = await fmp.get_key_metrics(ticker)
-                exists = (
-                    db.query(CompanyFundamental)
-                    .filter_by(ticker=ticker, period_end=today, period_type="TTM")
-                    .first()
-                )
-                if exists is None:
-                    db.add(
-                        CompanyFundamental(
+                stmts = await fmp.get_income_statements(ticker, period="annual", limit=1)
+                for snap in stmts:
+                    exists = (
+                        db.query(CompanyFundamental)
+                        .filter_by(
                             ticker=ticker,
-                            period_end=today,
-                            period_type="TTM",
-                            pe_ratio=snap.pe_ratio,
-                            ev_fcf=snap.ev_to_fcf,
-                            raw_metrics=snap.model_dump(mode="json"),
-                            source_name=snap.source_name,
-                            source_url=snap.source_url,
-                            fetched_at=snap.fetched_at,
+                            period_end=snap.period_end,
+                            period_type=snap.period_type,
                         )
+                        .first()
                     )
-                    fundamentals_saved += 1
+                    if exists is None:
+                        db.add(
+                            CompanyFundamental(
+                                ticker=ticker,
+                                period_end=snap.period_end,
+                                period_type=snap.period_type,
+                                revenue=snap.revenue,
+                                net_income=snap.net_income,
+                                eps=snap.eps,
+                                raw_metrics=snap.model_dump(mode="json"),
+                                source_name=snap.source_name,
+                                source_url=snap.source_url,
+                                fetched_at=snap.fetched_at,
+                            )
+                        )
+                        fundamentals_saved += 1
             except ProviderError as exc:
                 errors.append(f"fmp:{ticker}:{exc}")
 

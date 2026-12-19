@@ -129,7 +129,8 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
 
   <div class="tabs">
     <button class="tab-btn active" data-tab="overview">💠 Overview</button>
-    <button class="tab-btn" data-tab="holdings">📊 Holdings &amp; Risk</button>
+    <button class="tab-btn" data-tab="holdings">📊 Holdings &amp; SIPs</button>
+    <button class="tab-btn" data-tab="risk">🛡️ Risk &amp; Research</button>
     <button class="tab-btn" data-tab="tax">🧾 India–US Tax</button>
     <button class="tab-btn" data-tab="supervisor">🤖 Mission Control</button>
   </div>
@@ -151,12 +152,8 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
     </div>
   </section>
 
-  <!-- TAB 2: HOLDINGS & RISK -->
+  <!-- TAB 2: HOLDINGS & SIPS -->
   <section id="tab-holdings" class="tab-panel">
-    <div class="grid-2">
-      <div class="card"><h3>Theme Exposure: Actual vs Leverage-Adjusted (%)</h3><div class="chart-box"><canvas id="clusterChart"></canvas></div></div>
-      <div class="card"><h3>Risk Radar &amp; Correlations</h3><div id="riskList"></div><div id="corrList" style="margin-top:14px"></div></div>
-    </div>
     <div class="card">
       <h3>All Tracked Holdings — Grouped &amp; Filterable</h3>
       <div class="controls">
@@ -224,12 +221,94 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
     </div>
   </section>
 
-  <!-- TAB 3: INDIA-US TAX -->
+  <!-- TAB 3: RISK & RESEARCH -->
+  <section id="tab-risk" class="tab-panel">
+    <div class="grid-2">
+      <div class="card"><h3>Theme Exposure: Actual vs Leverage-Adjusted (%)</h3><div class="chart-box"><canvas id="clusterChart"></canvas></div></div>
+      <div class="card"><h3>Risk Radar &amp; Live Statistical Correlations</h3><div id="riskList"></div><div id="corrList" style="margin-top:14px"></div></div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <h3>Official SEC EDGAR Filings (10-K / 10-Q / 8-K)</h3>
+        <div style="overflow-x:auto">
+          <table>
+            <thead><tr><th>Ticker</th><th>Filing</th><th>Date</th></tr></thead>
+            <tbody id="secFilingsBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Persisted FMP Annual Fundamentals</h3>
+        <div style="overflow-x:auto">
+          <table>
+            <thead><tr><th>Ticker</th><th>Period</th><th>Revenue</th><th>Net Income</th><th>EPS</th></tr></thead>
+            <tbody id="fmpFundBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: INDIA-US TAX -->
   <section id="tab-tax" class="tab-panel">
     <div class="grid-4" id="taxKpis"></div>
     <div class="grid-2">
       <div class="card"><h3>Quarterly US Dividend Income (₹)</h3><div class="chart-box"><canvas id="divChart"></canvas></div></div>
       <div class="card"><h3>Tax-Loss Harvesting Candidates</h3><table><thead><tr><th>Ticker</th><th>Unrealised Loss ($)</th><th>Est. Loss (₹)</th></tr></thead><tbody id="harvestBody"></tbody></table></div>
+    </div>
+
+    <!-- FIFO 24-Month LTCG Countdown -->
+    <div class="card" style="margin-bottom:16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <h3 style="margin:0">FIFO 24-Month LTCG Holding-Period Countdown</h3>
+        <div id="ltcgBadge" class="pill pill-ok"></div>
+      </div>
+      <div id="ltcgRuleNote" class="sub" style="margin:6px 0 12px 0"></div>
+      <div id="ltcgSoonStrip" class="summary-strip" style="display:none"></div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Ticker</th><th>Open Lots</th><th>LTCG Eligible ($)</th><th>STCG ($)</th><th>Next LTCG Unlock</th><th>Status</th></tr></thead>
+          <tbody id="ltcgBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- LRS Remittance & 20% TCS Tracker -->
+    <div class="card" style="margin-bottom:16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <h3 style="margin:0">LRS Remittance &amp; 20% TCS Tracker (₹10L Annual Limit)</h3>
+        <div id="lrsBadge" class="pill pill-ok"></div>
+      </div>
+      <div id="lrsMeta" class="sub" style="margin:6px 0 12px 0"></div>
+      <form id="lrsForm" class="controls" style="margin-bottom:14px">
+        <input id="lrsDate" class="search-in" type="date" style="max-width:150px" required />
+        <input id="lrsAmt" class="search-in" type="number" step="0.01" placeholder="Amount ₹ (e.g. 100000)" style="max-width:190px" required />
+        <input id="lrsFx" class="search-in" type="number" step="0.01" placeholder="FX ₹/$ (e.g. 92.30)" style="max-width:160px" required />
+        <input id="lrsTcs" class="search-in" type="number" step="0.01" placeholder="TCS ₹ (optional)" style="max-width:150px" />
+        <button type="submit" class="action-btn">+ Log LRS Wire</button>
+        <span id="lrsFormMsg" class="sub"></span>
+      </form>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Date</th><th>INR Remitted</th><th>FX Rate</th><th>USD Received</th><th>TCS Paid</th><th>Note</th></tr></thead>
+          <tbody id="lrsBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Schedule FA Calendar-Year Working Paper + 1-Click CSV Export -->
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <h3 style="margin:0" id="faHeading">ITR-2 Schedule FA (Table A3 — Calendar Year)</h3>
+        <a id="faDownloadBtn" class="action-btn viz-api-link" href="/api/viz/export/schedule-fa.csv" target="_blank" style="text-decoration:none">⬇️ Download CA Schedule FA CSV</a>
+      </div>
+      <div id="faMeta" class="sub" style="margin:6px 0 12px 0"></div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Ticker</th><th>Earliest Acq.</th><th>Initial Value (₹)</th><th>Peak Value (₹)</th><th>Peak Date</th><th>Closing Value (₹)</th><th>Dividends (₹)</th></tr></thead>
+          <tbody id="faBody"></tbody>
+        </table>
+      </div>
     </div>
   </section>
 
@@ -261,6 +340,7 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
         <a class="pill viz-api-link" href="/api/viz/supervisor" target="_blank">/api/viz/supervisor</a>
         <a class="pill viz-api-link" href="/api/viz/sips" target="_blank">/api/viz/sips</a>
         <a class="pill viz-api-link" href="/api/viz/quant" target="_blank">/api/viz/quant</a>
+        <a class="pill viz-api-link" href="/api/viz/tax-filing" target="_blank">/api/viz/tax-filing</a>
       </div>
     </div>
   </section>
@@ -688,6 +768,75 @@ document.getElementById('rebalBody').innerHTML = (reb.rows || []).map(r => {{
   const driftCls = Math.abs(r.drift_12m_pct) > 4 ? 'warn' : 'pos';
   return `<tr><td><b>${{r.bucket}}</b></td><td>${{r.current_weight_pct}}%</td><td class="${{driftCls}}"><b>${{r.projected_12m_weight_pct}}%</b></td><td>${{r.target_weight_pct}}%</td><td>${{fmtINR(r.monthly_sip_inr)}}</td><td class="acc"><b>${{fmtINR(r.recommended_monthly_sip_inr)}}</b></td><td class="sub">${{r.action_note}}</td></tr>`;
 }}).join('') || '<tr><td colspan="7" class="sub">No SIP drift data available yet.</td></tr>';
+
+// SEC EDGAR Filings & FMP Fundamentals (Tab 3: Risk & Research)
+const fmtBn = v => v ? '$' + (v / 1e9).toFixed(1) + 'B' : '—';
+document.getElementById('secFilingsBody').innerHTML = (qnt.sec_filings || []).map(f =>
+  `<tr><td><b>${{f.ticker}}</b></td><td><a href="${{f.url}}" target="_blank" style="color:var(--accent);text-decoration:none">${{f.headline}}</a></td><td class="sub">${{f.date}}</td></tr>`
+).join('') || '<tr><td colspan="3" class="sub">No SEC filings persisted yet.</td></tr>';
+document.getElementById('fmpFundBody').innerHTML = (qnt.fundamentals || []).map(f =>
+  `<tr><td><b>${{f.ticker}}</b></td><td class="sub">${{f.period_end}}</td><td>${{fmtBn(f.revenue)}}</td><td>${{fmtBn(f.net_income)}}</td><td>${{f.eps !== null ? '$' + f.eps.toFixed(2) : '—'}}</td></tr>`
+).join('') || '<tr><td colspan="5" class="sub">No FMP fundamentals persisted yet.</td></tr>';
+
+// Tier 2 Tax Filing (Tab 4: India-US Tax)
+const tf = DATA.tax_filing || {{}};
+const ltcg = tf.fifo_ltcg || {{ by_ticker: [], unlocking_soon_lots: [] }};
+document.getElementById('ltcgBadge').textContent = `LTCG ${{fmtUSD(ltcg.total_ltcg_value_usd || 0)}} · STCG ${{fmtUSD(ltcg.total_stcg_value_usd || 0)}}`;
+document.getElementById('ltcgRuleNote').textContent = `${{ltcg.rule_source || '24-month holding rule'}} — ${{ltcg.ca_disclaimer || ''}}`;
+if ((ltcg.unlocking_soon_lots || []).length) {{
+  const strip = document.getElementById('ltcgSoonStrip');
+  strip.style.display = 'flex';
+  strip.innerHTML = `<b class="warn">⏳ Unlocking LTCG within 60 days:</b> ` + ltcg.unlocking_soon_lots.slice(0, 5).map(l =>
+    `<span class="pill pill-warn">${{l.ticker}} (${{l.remaining_qty}} sh · ${{l.days_to_ltcg}}d left → ${{l.ltcg_unlock_date}})</span>`
+  ).join('');
+}}
+document.getElementById('ltcgBody').innerHTML = (ltcg.by_ticker || []).map(t => {{
+  const hasLtcg = Number(t.ltcg_value_usd) > 0;
+  const soon = t.days_to_next_unlock !== null && t.days_to_next_unlock <= 60;
+  const badge = soon
+    ? `<span class="pill pill-warn">⏳ ${{t.days_to_next_unlock}}d to next LTCG</span>`
+    : (hasLtcg ? '<span class="pill pill-ok">🟢 LTCG Ready</span>' : '<span class="pill">STCG</span>');
+  return `<tr><td><b>${{t.ticker}}</b></td><td>${{t.total_open_lots}}</td><td class="pos">${{fmtUSD(t.ltcg_value_usd)}}</td><td>${{fmtUSD(t.stcg_value_usd)}}</td><td class="sub">${{t.next_unlock_date || 'All Eligible'}}</td><td>${{badge}}</td></tr>`;
+}}).join('') || '<tr><td colspan="6" class="sub">No open FIFO lots found.</td></tr>';
+
+// LRS & 20% TCS Tracker
+const lrs = tf.lrs_tcs || {{ entries: [] }};
+document.getElementById('lrsBadge').textContent = `${{lrs.financial_year || 'FY'}}: ${{fmtINR(lrs.fy_remitted_inr || 0)}} / ${{fmtINR(lrs.tcs_threshold_inr || 1000000)}} (${{lrs.used_pct || 0}}%)`;
+document.getElementById('lrsMeta').textContent = `Headroom before ${{lrs.tcs_rate_pct || 20}}% TCS: ${{fmtINR(lrs.headroom_before_tcs_inr || 1000000)}} · TCS Paid FY: ${{fmtINR(lrs.fy_tcs_paid_inr || 0)}} · ${{lrs.rule_source || ''}}`;
+document.getElementById('lrsBody').innerHTML = (lrs.entries || []).map(e =>
+  `<tr><td>${{e.remittance_date}}</td><td><b>${{fmtINR(e.amount_inr)}}</b></td><td>₹${{Number(e.fx_rate).toFixed(2)}}/$</td><td class="acc">${{fmtUSD(e.usd_received)}}</td><td>${{fmtINR(e.tcs_paid_inr)}}</td><td class="sub">${{e.note || '—'}}</td></tr>`
+).join('') || '<tr><td colspan="6" class="sub">No LRS wires logged yet. Log above or run /lrs_add in Telegram.</td></tr>';
+
+document.getElementById('lrsForm').addEventListener('submit', async (e) => {{
+  e.preventDefault();
+  if (authState.required && !authState.unlocked) {{ openAuthModal(null); return; }}
+  const msg = document.getElementById('lrsFormMsg');
+  msg.textContent = 'Saving...';
+  try {{
+    const r = await fetch('/api/viz/lrs', {{
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{
+        remittance_date: document.getElementById('lrsDate').value,
+        amount_inr: Number(document.getElementById('lrsAmt').value),
+        fx_rate: Number(document.getElementById('lrsFx').value),
+        tcs_paid_inr: Number(document.getElementById('lrsTcs').value || 0),
+      }}),
+    }});
+    if (r.ok) {{ msg.textContent = '🟢 Saved! Reloading...'; location.reload(); }}
+    else if (r.status === 401) {{ openAuthModal(null); msg.textContent = '🔐 Unlock APIs first.'; }}
+    else {{ msg.textContent = '🔴 Error (' + r.status + ')'; }}
+  }} catch (err) {{ msg.textContent = '🔴 ' + err; }}
+}});
+
+// Schedule FA Calendar-Year Table
+const fa = tf.schedule_fa || {{ rows: [] }};
+document.getElementById('faHeading').textContent = `ITR-2 Schedule FA (Table A3 — CY ${{fa.calendar_year || ''}})`;
+document.getElementById('faMeta').textContent = `FX Basis: ${{fa.fx_basis || ''}} (@ ₹${{fa.fx_rate_used || 0}}/$) · ${{fa.ca_disclaimer || ''}}`;
+document.getElementById('faBody').innerHTML = (fa.rows || []).map(r =>
+  `<tr><td><b>${{r.ticker}}</b><div class="sub">${{r.entity_name}}</div></td><td class="sub">${{r.earliest_acquisition_date}}</td><td>${{fmtINR(r.initial_value_inr)}}</td><td class="acc"><b>${{fmtINR(r.peak_value_inr)}}</b></td><td class="sub">${{r.peak_date}}</td><td>${{fmtINR(r.closing_value_inr)}}</td><td>${{fmtINR(r.gross_dividends_inr)}}</td></tr>`
+).join('') || '<tr><td colspan="7" class="sub">No foreign equity holdings in this Calendar Year.</td></tr>';
 </script>
 </body>
 </html>"""

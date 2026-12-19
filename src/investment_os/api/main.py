@@ -24,6 +24,7 @@ from investment_os.api.viz import (
     build_viz_router,
     build_viz_supervisor,
     build_viz_tax,
+    build_viz_tax_filing,
 )
 from investment_os.core.config import Settings, get_settings
 from investment_os.core.logging import configure_logging
@@ -229,5 +230,6 @@ def read_only_dashboard(
         "tax": build_viz_tax(db),
         "supervisor": build_viz_supervisor(db),
         "quant": build_viz_quant(db),
+        "tax_filing": build_viz_tax_filing(db),
     }
     return HTMLResponse(content=render_obsidian_mint_dashboard(payload))

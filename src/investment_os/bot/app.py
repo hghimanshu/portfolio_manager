@@ -22,6 +22,7 @@ from investment_os.bot.handlers.intelligence import (
 )
 from investment_os.bot.handlers.phase9 import build_phase9_handlers
 from investment_os.bot.handlers.pro_tools import build_pro_tools_handlers
+from investment_os.bot.handlers.v3_tools import build_v3_handlers
 from investment_os.bot.middleware import require_authorized_user
 from investment_os.bot.tab_ui import TabCardStore
 from investment_os.core.config import Settings, get_settings
@@ -81,6 +82,7 @@ def create_bot_application(settings: Settings) -> Application:
         **build_intelligence_handlers(session_factory, redis_client=r_client, tab_store=tab_store),
         **build_phase9_handlers(session_factory),
         **build_pro_tools_handlers(session_factory),
+        **build_v3_handlers(session_factory, redis_client=r_client, tab_store=tab_store),
     }
 
     for cmd_name, fn in handlers.items():

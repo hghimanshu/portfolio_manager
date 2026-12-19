@@ -137,12 +137,15 @@ def dashboard_summary(db: Annotated[Session, Depends(get_db)]) -> dict[str, Any]
 @app.get("/dashboard", response_class=HTMLResponse)
 def read_only_dashboard(db: Annotated[Session, Depends(get_db)]) -> HTMLResponse:
     """Private read-only dark-mode web dashboard (bound to 127.0.0.1 / Tailscale only)."""
+    from investment_os.engines.supervisor import run_supervisor_audit
+
     ma = evaluate_multi_asset_allocation(db)
     risk = evaluate_portfolio_risk(db)
     div = evaluate_diversification(db)
     xirr = compute_provisional_xirr(db)
     goal = evaluate_goal_trajectory(db)
     estate = evaluate_us_estate_tax(db)
+    sup = run_supervisor_audit(db)
 
     latest_snaps = (
         db.query(PortfolioSnapshot)
@@ -180,30 +183,61 @@ def read_only_dashboard(db: Annotated[Session, Depends(get_db)]) -> HTMLResponse
         for w in risk.warnings
     ) or "<li>No active risk warnings.</li>"
 
+    sup_cls = "pos" if sup.overall_status == "HEALTHY" else ("warn" if sup.overall_status == "DEGRADED" else "neg")
+    agent_pills = "".join(
+        f"<span class='pill {'pill-ok' if a.status == 'HEALTHY' else ('pill-warn' if a.status in ('DEGRADED', 'IDLE') else 'pill-err')}'>"
+        f"{html.escape(a.label)} · {html.escape(a.status)}</span>"
+        for a in sup.agents
+    )
+    feed_pills = "".join(
+        f"<span class='pill {'pill-ok' if f.status == 'HEALTHY' else ('pill-warn' if f.status == 'STALE' else 'pill-err')}'>"
+        f"{html.escape(f.feed_name)} ({html.escape(f.age_label)})</span>"
+        for f in sup.feeds
+    )
+
     page = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Investment OS — Read-Only Dashboard</title>
+<title>Investment OS — Obsidian Mint Dashboard</title>
 <style>
-  body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; background:#0d1117; color:#e6edf3; margin:0; padding:24px; }}
-  .wrap {{ max-width:1040px; margin:0 auto; }}
+  :root {{
+    --bg:#070D12; --card:#0D161D; --elev:#13202A; --border:#1C2F3B;
+    --accent:#2DD4BF; --mint:#34D399; --amber:#FBBF24; --coral:#FB7185;
+    --text:#F0FDFA; --muted:#8BA3B0;
+  }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, 'Inter', sans-serif; background:var(--bg); color:var(--text); margin:0; padding:24px; }}
+  .wrap {{ max-width:1080px; margin:0 auto; }}
+  h1 {{ display:flex; align-items:center; gap:12px; font-weight:700; letter-spacing:-.02em; }}
+  h3 {{ margin-top:0; color:var(--accent); font-size:15px; text-transform:uppercase; letter-spacing:.06em; }}
   .grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:14px; margin:18px 0; }}
-  .card {{ background:#161b22; border:1px solid #30363d; border-radius:12px; padding:16px; }}
-  .k {{ font-size:12px; color:#8b949e; text-transform:uppercase; letter-spacing:.05em; }}
-  .v {{ font-size:24px; font-weight:700; margin-top:6px; }}
-  .bar-row {{ display:grid; grid-template-columns:240px 1fr 110px; gap:10px; align-items:center; margin:8px 0; font-size:14px; }}
-  .track {{ background:#21262d; height:10px; border-radius:6px; overflow:hidden; }}
-  .fill {{ background:#58a6ff; height:100%; }}
+  .card {{ background:var(--card); border:1px solid var(--border); border-radius:14px; padding:18px; }}
+  .k {{ font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; }}
+  .v {{ font-size:24px; font-weight:700; margin-top:6px; color:var(--text); }}
+  .sub {{ font-size:13px; color:var(--muted); margin-top:4px; }}
+  .bar-row {{ display:grid; grid-template-columns:240px 1fr 110px; gap:10px; align-items:center; margin:10px 0; font-size:14px; }}
+  .track {{ background:var(--elev); height:10px; border-radius:99px; overflow:hidden; }}
+  .fill {{ background:linear-gradient(90deg, var(--accent), var(--mint)); height:100%; border-radius:99px; }}
   table {{ width:100%; border-collapse:collapse; font-size:14px; }}
-  th,td {{ text-align:left; padding:10px 8px; border-bottom:1px solid #21262d; }}
-  .pos {{ color:#3fb950; }} .neg {{ color:#f85149; }}
-  .badge {{ display:inline-block; background:#1f6feb33; color:#58a6ff; padding:3px 10px; border-radius:99px; font-size:12px; }}
+  th {{ color:var(--muted); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.04em; }}
+  th,td {{ text-align:left; padding:10px 8px; border-bottom:1px solid var(--border); }}
+  .pos {{ color:var(--mint); }} .warn {{ color:var(--amber); }} .neg {{ color:var(--coral); }}
+  .badge {{ display:inline-block; background:rgba(45,212,191,0.12); color:var(--accent); border:1px solid rgba(45,212,191,0.3); padding:4px 12px; border-radius:99px; font-size:12px; font-weight:500; }}
+  .pills {{ display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }}
+  .pill {{ font-size:12px; padding:4px 10px; border-radius:99px; border:1px solid var(--border); background:var(--elev); }}
+  .pill-ok {{ color:var(--mint); border-color:rgba(52,211,153,0.35); }}
+  .pill-warn {{ color:var(--amber); border-color:rgba(251,191,36,0.35); }}
+  .pill-err {{ color:var(--coral); border-color:rgba(251,113,133,0.35); }}
 </style></head><body><div class="wrap">
-  <h1>Investment OS <span class="badge">Read-Only · Zero Trading Permissions</span></h1>
+  <h1>💠 Investment OS <span class="badge">Read-Only · Zero Trading Permissions</span></h1>
+  <div class="card" style="margin-bottom:16px">
+    <h3>System Mission Control — <span class="{sup_cls}">{html.escape(sup.overall_status)}</span> ({sup.healthy_agents}/{sup.total_agents} Agents Healthy)</h3>
+    <div class="pills">{agent_pills}</div>
+    <div class="pills" style="margin-top:8px">{feed_pills}</div>
+  </div>
   <div class="grid">
-    <div class="card"><div class="k">Tracked Net Worth (INR)</div><div class="v">₹{ma.total_net_worth_inr:,}</div><div>USD {ma.usd_exposure_pct}% · INR {ma.inr_exposure_pct}%</div></div>
-    <div class="card"><div class="k">Provisional US XIRR</div><div class="v">{f"{xirr.xirr_pct:+.2f}% p.a." if xirr.xirr_pct is not None else "UNAVAILABLE"}</div><div>Trade-only ex-dividends</div></div>
-    <div class="card"><div class="k">Diversification (Effective N)</div><div class="v">{div.effective_positions_n} / {div.positions_count}</div><div>Leverage {div.total_leverage_multiplier}x · HHI {div.hhi_index}</div></div>
-    <div class="card"><div class="k">US Estate Tax ($60k Limit)</div><div class="v">{estate.used_pct}% used</div><div>${estate.headroom_usd:,.0f} headroom · Goal {goal.target_year}</div></div>
+    <div class="card"><div class="k">Tracked Net Worth (INR)</div><div class="v">₹{ma.total_net_worth_inr:,}</div><div class="sub">USD {ma.usd_exposure_pct}% · INR {ma.inr_exposure_pct}%</div></div>
+    <div class="card"><div class="k">Provisional US XIRR</div><div class="v">{f"{xirr.xirr_pct:+.2f}% p.a." if xirr.xirr_pct is not None else "UNAVAILABLE"}</div><div class="sub">Trade-only ex-dividends</div></div>
+    <div class="card"><div class="k">Diversification (Effective N)</div><div class="v">{div.effective_positions_n} / {div.positions_count}</div><div class="sub">Leverage {div.total_leverage_multiplier}x · HHI {div.hhi_index}</div></div>
+    <div class="card"><div class="k">US Estate Tax ($60k Limit)</div><div class="v">{estate.used_pct}% used</div><div class="sub">${estate.headroom_usd:,.0f} headroom · Goal {goal.target_year}</div></div>
   </div>
   <div class="card" style="margin-bottom:16px"><h3>Multi-Asset Allocation</h3>{bucket_bars or "<p>No holdings loaded.</p>"}</div>
   <div class="card" style="margin-bottom:16px"><h3>Risk Radar</h3><ul>{warnings_html}</ul></div>

@@ -47,6 +47,14 @@ celery_app.conf.update(
             "task": "investment_os.reprice_indian_mfs",
             "schedule": crontab(hour=22, minute=30, day_of_week="mon-fri"),
         },
+        "supervisor-watchdog-sweep": {
+            "task": "investment_os.supervisor_watchdog",
+            "schedule": crontab(minute="*/30"),
+        },
+        "daily-earnings-prebrief": {
+            "task": "investment_os.earnings_prebrief_check",
+            "schedule": crontab(hour=8, minute=0, day_of_week="mon-fri"),
+        },
     },
 )
 
@@ -126,3 +134,46 @@ def reprice_indian_mfs_task() -> dict[str, object]:
         if PauseController(db).is_global_paused():
             return {"status": "skipped_paused"}
         return asyncio.run(reprice_indian_mfs_from_amfi(db))
+
+
+@celery_app.task(name="investment_os.supervisor_watchdog")
+def supervisor_watchdog_task() -> dict[str, object]:
+    """Run deterministic Watchdog Supervisor + Custom Price Alerts every 30 min (0 LLM tokens)."""
+    from investment_os.engines.price_alerts import evaluate_price_alerts
+    from investment_os.engines.supervisor import (
+        persist_supervisor_alert_if_needed,
+        run_supervisor_audit,
+    )
+    from investment_os.reporting.reports import dispatch_pending_alerts
+
+    cfg = get_settings()
+
+    async def _send(text: str) -> None:
+        send_telegram_to_allowed_users(text, cfg, parse_mode="HTML")
+
+    with get_session_factory()() as db:
+        if PauseController(db).is_global_paused():
+            return {"status": "skipped_paused"}
+        report = run_supervisor_audit(db, settings=cfg)
+        persist_supervisor_alert_if_needed(db, report)
+        fired_prices = evaluate_price_alerts(db)
+        sent = asyncio.run(dispatch_pending_alerts(db, _send))
+        return {
+            "overall_status": report.overall_status,
+            "anomalies": len(report.anomalies),
+            "price_alerts_fired": len(fired_prices),
+            "notifications_sent": sent,
+        }
+
+
+@celery_app.task(name="investment_os.earnings_prebrief_check")
+def earnings_prebrief_check_task() -> dict[str, object]:
+    """Queue 48h pre-earnings alerts for held US equities on weekday mornings."""
+    from investment_os.engines.earnings_brief import queue_imminent_earnings_alerts
+
+    cfg = get_settings()
+    with get_session_factory()() as db:
+        if PauseController(db).is_global_paused():
+            return {"status": "skipped_paused"}
+        queued = queue_imminent_earnings_alerts(db, cfg)
+        return {"status": "ok", "queued_earnings_alerts": queued}

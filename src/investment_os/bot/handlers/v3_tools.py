@@ -1,0 +1,252 @@
+"""V3 Telegram handlers: Watchdog Supervisor (/supervisor), Price Alerts, Living Thesis & Earnings Briefs."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from collections.abc import Callable
+from decimal import Decimal, InvalidOperation
+
+from sqlalchemy.orm import Session
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ChatAction, ParseMode
+from telegram.ext import ContextTypes
+
+from investment_os.bot.formatting import DIVIDER, esc
+from investment_os.bot.tab_ui import TabCardStore, render_tabbed_card
+from investment_os.core.config import get_settings
+from investment_os.engines.chat_tools import gather_live_tool_context
+from investment_os.engines.earnings_brief import (
+    build_earnings_brief_card,
+    fetch_upcoming_held_earnings,
+)
+from investment_os.engines.price_alerts import (
+    add_price_alert,
+    delete_price_alert,
+    list_price_alerts,
+)
+from investment_os.engines.supervisor import (
+    build_supervisor_tabbed_card,
+    run_supervisor_audit,
+)
+from investment_os.engines.thesis import (
+    build_thesis_tabbed_card,
+    load_all_theses,
+    save_thesis,
+)
+from investment_os.providers.base import ProviderError
+from investment_os.providers.llm.clients import build_llm_client
+
+
+def build_v3_handlers(
+    session_factory: Callable[[], Session],
+    redis_client=None,
+    tab_store: TabCardStore | None = None,
+):
+    """Build Watchdog Supervisor, Price Alerts, Thesis Tracker & Earnings Brief commands."""
+    cards = tab_store or TabCardStore(redis_client=redis_client)
+
+    async def supervisor_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """1-glance Watchdog Mission Control (3 interactive tabs: Overview / Agents / Feeds)."""
+        with session_factory() as db:
+            report = run_supervisor_audit(db, redis_client=redis_client, settings=get_settings())
+        card = build_supervisor_tabbed_card(report)
+        card_id = cards.save(card)
+        msg_html, kb = render_tabbed_card(card, card_id, active_tab="summary")
+        await update.effective_message.reply_text(msg_html, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+    async def alert_price_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Manage custom price & FX triggers: /alert_price NVDA < 115 | list | del <id>."""
+        raw = (update.effective_message.text or "").strip()
+        args = raw.split(maxsplit=1)[1].strip() if " " in raw else "list"
+
+        with session_factory() as db:
+            if args.lower() in ("list", ""):
+                rules = list_price_alerts(db, active_only=True)
+                if not rules:
+                    msg = (
+                        f"💠 <b>Custom Price &amp; FX Alerts</b>\n{DIVIDER}\n"
+                        "No active triggers set yet.\n\n"
+                        "▸ Set one with: <code>/alert_price NVDA &lt; 115</code>\n"
+                        "▸ Or FX alert: <code>/alert_price USDINR &gt; 86</code>\n"
+                        "▸ Or just type in chat: <i>\"Alert me if AAPL drops below 210\"</i>"
+                    )
+                else:
+                    lines = [
+                        f"▸ <code>{r.id}</code>  <b>{esc(r.symbol)}</b> {esc(r.operator)} "
+                        f"<code>{'₹' if r.symbol == 'USDINR' else '$'}{r.target}</code>"
+                        for r in rules
+                    ]
+                    msg = (
+                        f"💠 <b>Active Price &amp; FX Alerts ({len(rules)})</b>\n{DIVIDER}\n"
+                        + "\n".join(lines)
+                        + "\n\n<i>Remove with <code>/alert_price del ID</code> · Checked every 30 min.</i>"
+                    )
+                await update.effective_message.reply_text(msg, parse_mode=ParseMode.HTML)
+                return
+
+            if args.lower().startswith("del "):
+                rid = args.split(maxsplit=1)[1].strip()
+                ok = delete_price_alert(db, rid)
+                reply = f"🟢 Removed alert <code>{esc(rid)}</code>." if ok else f"🟡 Alert <code>{esc(rid)}</code> not found."
+                await update.effective_message.reply_text(reply, parse_mode=ParseMode.HTML)
+                return
+
+            m = re.match(r"^([A-Za-z/]{1,8})\s*([<>])\s*[\$₹]?([0-9]+(?:\.[0-9]+)?)$", args)
+            if not m:
+                await update.effective_message.reply_text(
+                    "🟡 Usage: <code>/alert_price NVDA &lt; 115</code> or <code>/alert_price USDINR &gt; 86</code>",
+                    parse_mode=ParseMode.HTML,
+                )
+                return
+            try:
+                rule = add_price_alert(db, m.group(1), m.group(2), Decimal(m.group(3)))
+            except (ValueError, InvalidOperation) as exc:
+                await update.effective_message.reply_text(f"🔴 {esc(exc)}", parse_mode=ParseMode.HTML)
+                return
+
+        unit = "₹" if rule.symbol == "USDINR" else "$"
+        await update.effective_message.reply_text(
+            f"🟢 <b>Alert Set</b> (ID <code>{rule.id}</code>)\n{DIVIDER}\n"
+            f"▸ Trigger: <b>{esc(rule.symbol)}</b> {esc(rule.operator)} <code>{unit}{rule.target}</code>\n"
+            "▸ Checked automatically every 30 minutes.",
+            parse_mode=ParseMode.HTML,
+        )
+
+    async def thesis_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """View or AI-draft a living Bull/Bear/Invalidation thesis: /thesis [TICKER]."""
+        raw = (update.effective_message.text or "").strip()
+        parts = raw.split(maxsplit=1)
+
+        with session_factory() as db:
+            all_t = load_all_theses(db)
+            if len(parts) < 2:
+                if not all_t:
+                    msg = (
+                        f"💠 <b>Living Investment Theses</b>\n{DIVIDER}\n"
+                        "No stock theses saved yet.\n\n"
+                        "▸ Run <code>/thesis NVDA</code> to generate a Claude CIO Bull/Bear/Invalidation card.\n"
+                        "▸ Update triggers anytime with <code>/thesis_set NVDA &lt;trigger&gt;</code>."
+                    )
+                else:
+                    lines = [
+                        f"▸ <b>{esc(t.ticker)}</b> (<i>{esc(t.conviction)}</i>) — {esc(t.invalidation_trigger[:65])}"
+                        for t in all_t.values()
+                    ]
+                    msg = (
+                        f"💠 <b>Living Investment Theses ({len(all_t)})</b>\n{DIVIDER}\n"
+                        + "\n".join(lines)
+                        + "\n\n<i>Run <code>/thesis TICKER</code> to inspect or refresh any stock.</i>"
+                    )
+                await update.effective_message.reply_text(msg, parse_mode=ParseMode.HTML)
+                return
+
+            ticker = parts[1].strip().upper()
+            existing = all_t.get(ticker)
+            if existing is not None:
+                card = build_thesis_tabbed_card(db, existing)
+                cid = cards.save(card)
+                msg_html, kb = render_tabbed_card(card, cid, active_tab="summary")
+                await update.effective_message.reply_text(msg_html, parse_mode=ParseMode.HTML, reply_markup=kb)
+                return
+
+        # Draft a fresh living thesis using Claude Sonnet + live tool data
+        if getattr(update, "effective_chat", None) and context and getattr(context, "bot", None):
+            await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
+
+        cfg = get_settings()
+        with session_factory() as db:
+            live_ctx = await asyncio.to_thread(gather_live_tool_context, db, ticker, cfg)
+
+        llm = build_llm_client(cfg)
+        bull = f"Core growth & competitive moat thesis for {ticker}."
+        bear = "Valuation compression or execution risk."
+        invalidation = "Sustained margin contraction or loss of market leadership over 2 consecutive quarters."
+        conviction = "Medium"
+        try:
+            res = await asyncio.to_thread(
+                llm.generate,
+                system_prompt=(
+                    "You are a disciplined Wall Street CIO. Return STRICT JSON ONLY:\n"
+                    '{"conviction":"High|Medium|Low","bull_case":"<=18 words","bear_case":"<=18 words","invalidation_trigger":"<=20 words"}\n'
+                    "Never invent prices or claim to execute trades."
+                ),
+                user_prompt=f"Draft a crisp living investment thesis for {ticker}.\nLive data:\n{live_ctx or 'None'}",
+                tier="cloud_primary",
+            )
+            if res.available and res.text:
+                m = re.search(r"\{[\s\S]*\}", res.text)
+                if m:
+                    data = json.loads(m.group(0))
+                    bull = str(data.get("bull_case") or bull)
+                    bear = str(data.get("bear_case") or bear)
+                    invalidation = str(data.get("invalidation_trigger") or invalidation)
+                    conviction = str(data.get("conviction") or conviction)
+        except (ProviderError, ValueError, json.JSONDecodeError):
+            pass
+
+        with session_factory() as db:
+            saved = save_thesis(
+                db,
+                ticker,
+                bull_case=bull,
+                bear_case=bear,
+                invalidation_trigger=invalidation,
+                conviction=conviction,
+                source="claude_cio_draft",
+            )
+            card = build_thesis_tabbed_card(db, saved)
+
+        cid = cards.save(card)
+        msg_html, kb = render_tabbed_card(card, cid, active_tab="summary")
+        await update.effective_message.reply_text(msg_html, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+    async def thesis_set_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Update invalidation trigger for a ticker: /thesis_set NVDA <invalidation trigger>."""
+        raw = (update.effective_message.text or "").strip()
+        parts = raw.split(maxsplit=2)
+        if len(parts) < 3:
+            await update.effective_message.reply_text(
+                "🟡 Usage: <code>/thesis_set NVDA Gross margins drop below 65% for 2 quarters</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        ticker, trigger_text = parts[1].strip().upper(), parts[2].strip()
+        with session_factory() as db:
+            existing = load_all_theses(db).get(ticker)
+            saved = save_thesis(
+                db,
+                ticker,
+                bull_case=existing.bull_case if existing else f"User-tracked thesis for {ticker}",
+                bear_case=existing.bear_case if existing else "Monitor earnings & competitive risk",
+                invalidation_trigger=trigger_text,
+                conviction=existing.conviction if existing else "Medium",
+                source="user_updated",
+            )
+            card = build_thesis_tabbed_card(db, saved)
+        cid = cards.save(card)
+        msg_html, kb = render_tabbed_card(card, cid, active_tab="steps")
+        await update.effective_message.reply_text(msg_html, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+    async def earnings_brief_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Interactive 3-tab Pre-Earnings Briefing for held US stocks."""
+        cfg = get_settings()
+        with session_factory() as db:
+            items = await asyncio.to_thread(fetch_upcoming_held_earnings, db, cfg, days_ahead=30)
+        card = build_earnings_brief_card(items)
+        cid = cards.save(card)
+        msg_html, kb = render_tabbed_card(card, cid, active_tab="summary")
+        if kb is None:
+            kb = InlineKeyboardMarkup(
+                [[InlineKeyboardButton("💠 System Mission Control", callback_data="nav:supervisor")]]
+            )
+        await update.effective_message.reply_text(msg_html, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+    return {
+        "supervisor": supervisor_cmd,
+        "alert_price": alert_price_cmd,
+        "thesis": thesis_cmd,
+        "thesis_set": thesis_set_cmd,
+        "earnings_brief": earnings_brief_cmd,
+    }

@@ -57,8 +57,10 @@ from investment_os.db.models import (
     WatchlistItem,
 )
 from investment_os.engines.analytics import scan_tax_loss_harvesting
+from investment_os.engines.chat_tools import gather_live_tool_context
 from investment_os.engines.multi_asset import evaluate_multi_asset_allocation
 from investment_os.engines.portfolio import compute_provisional_xirr, reconcile_latest_snapshot
+from investment_os.engines.price_alerts import add_price_alert, parse_natural_price_alert
 from investment_os.engines.risk import (
     compute_statistical_risk_metrics,
     evaluate_diversification,
@@ -1017,6 +1019,22 @@ def build_intelligence_handlers(
             )
             return
 
+        # Natural-language custom price/FX alert creation (e.g. "Alert me if NVDA drops below 115")
+        parsed_alert = parse_natural_price_alert(question)
+        if parsed_alert is not None:
+            sym, op, target_val = parsed_alert
+            with session_factory() as db:
+                rule = add_price_alert(db, sym, op, target_val)
+            unit = "₹" if rule.symbol == "USDINR" else "$"
+            await update.effective_message.reply_text(
+                f"🟢 <b>Custom Alert Set</b> (ID <code>{rule.id}</code>)\n{DIVIDER}\n"
+                f"▸ Trigger: <b>{_esc(rule.symbol)}</b> {_esc(rule.operator)} <code>{unit}{rule.target}</code>\n"
+                "▸ Checked automatically every 30 min · Manage with /alert_price",
+                parse_mode=ParseMode.HTML,
+                reply_markup=MAIN_MENU_KEYBOARD,
+            )
+            return
+
         if getattr(update, "effective_chat", None) and context and getattr(context, "bot", None):
             await context.bot.send_chat_action(chat_id=update.effective_chat.id, action=ChatAction.TYPING)
 
@@ -1135,8 +1153,15 @@ def build_intelligence_handlers(
 
         grounding = "\n".join(ctx_lines)
 
+        # Live verified tool lookup (Finnhub quotes/news + FMP fundamentals + trade simulator)
+        cfg = get_settings()
+        with session_factory() as db:
+            live_tools_block = await asyncio.to_thread(gather_live_tool_context, db, question, cfg)
+        if live_tools_block:
+            grounding += f"\n\n=== LIVE VERIFIED TOOL DATA ===\n{live_tools_block}"
+
         prior_chat = chat_memory.format_for_prompt(user_id)
-        llm = build_llm_client(get_settings())
+        llm = build_llm_client(cfg)
         try:
             reply = await asyncio.to_thread(
                 llm.generate,
@@ -1328,12 +1353,14 @@ def build_callback_handler(
     """Handle 1-tap inline buttons for tabbed AI cards, watchlist add/remove, and quick nav."""
     from investment_os.bot.handlers.phase9 import build_phase9_handlers
     from investment_os.bot.handlers.pro_tools import build_pro_tools_handlers
+    from investment_os.bot.handlers.v3_tools import build_v3_handlers
 
     cards = tab_store or TabCardStore(redis_client=redis_client)
     nav_handlers = {
         **build_intelligence_handlers(session_factory, redis_client=redis_client, tab_store=cards),
         **build_phase9_handlers(session_factory),
         **build_pro_tools_handlers(session_factory),
+        **build_v3_handlers(session_factory, redis_client=redis_client, tab_store=cards),
     }
 
     async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

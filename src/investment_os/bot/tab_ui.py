@@ -26,11 +26,12 @@ class MetricRow(BaseModel):
 
 
 class TabbedAnswer(BaseModel):
-    title: str = "💬 Investment OS"
+    title: str = "💠 Investment OS"
     tldr: str = ""
     summary_bullets: list[str] = Field(default_factory=list)
     metrics: list[MetricRow] = Field(default_factory=list)
     next_steps: list[str] = Field(default_factory=list)
+    tab_labels: dict[str, str] = Field(default_factory=dict)
 
 
 class TabCardStore:
@@ -165,11 +166,15 @@ def render_tabbed_card(
     active_tab: str = "summary",
 ) -> tuple[str, InlineKeyboardMarkup | None]:
     """Render a single active tab of a TabbedAnswer + interactive tab switcher buttons."""
-    available_tabs: list[tuple[str, str]] = [("summary", "📌 Summary")]
+    lbl_summary = card.tab_labels.get("summary", "📌 Summary")
+    lbl_numbers = card.tab_labels.get("numbers", "📊 Numbers")
+    lbl_steps = card.tab_labels.get("steps", "✅ Next Steps")
+
+    available_tabs: list[tuple[str, str]] = [("summary", lbl_summary)]
     if card.metrics:
-        available_tabs.append(("numbers", "📊 Numbers"))
+        available_tabs.append(("numbers", lbl_numbers))
     if card.next_steps:
-        available_tabs.append(("steps", "✅ Next Steps"))
+        available_tabs.append(("steps", lbl_steps))
 
     valid_keys = {k for k, _ in available_tabs}
     if active_tab not in valid_keys:
@@ -186,15 +191,15 @@ def render_tabbed_card(
         body = "\n\n".join(body_parts) or "<i>No summary details.</i>"
 
     elif active_tab == "numbers":
-        header = f"<b>{title_html}</b>  ·  <i>📊 Numbers</i>"
+        header = f"<b>{title_html}</b>  ·  <i>{esc(lbl_numbers)}</i>"
         rows = [
             f"• <b>{esc(m.label)}:</b> <code>{esc(m.value)}</code>"
             for m in card.metrics
         ]
-        body = "\n".join(rows) if rows else "<i>No numerical breakdown for this answer.</i>"
+        body = "\n".join(rows) if rows else "<i>No breakdown available.</i>"
 
     else:  # steps
-        header = f"<b>{title_html}</b>  ·  <i>✅ Next Steps</i>"
+        header = f"<b>{title_html}</b>  ·  <i>{esc(lbl_steps)}</i>"
         rows = [
             f"<b>{i}.</b> {llm_to_html(step)}"
             for i, step in enumerate(card.next_steps, start=1)

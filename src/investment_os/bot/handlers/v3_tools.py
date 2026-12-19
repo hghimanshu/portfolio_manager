@@ -362,6 +362,59 @@ def build_v3_handlers(
                 parse_mode=ParseMode.HTML,
             )
 
+    async def alpha_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Benchmark Alpha (PME): compare exact US trade history vs S&P 500 (VOO) & QQQ."""
+        from investment_os.engines.benchmark import compute_benchmark_pme
+
+        with session_factory() as db:
+            rep = compute_benchmark_pme(db)
+        if not rep.comparisons:
+            await update.effective_message.reply_text(
+                "🟡 No US trades/holdings found yet for Benchmark Alpha.",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        lines = [
+            f"💠 <b>Benchmark Alpha (PME · {rep.as_of_date})</b>\n{DIVIDER}",
+            f"▸ Actual US Portfolio: <b><code>${rep.actual_us_value_usd:,.2f}</code></b>",
+            f"▸ Net Cash Invested: <code>${rep.total_net_invested_usd:,.2f}</code>\n",
+        ]
+        for c in rep.comparisons:
+            if c.status != "AVAILABLE":
+                lines.append(f"🟡 <b>{esc(c.benchmark_name)}</b>: {esc(c.missing_reason or 'Unavailable')}")
+                continue
+            icon = "🟢" if c.alpha_usd >= 0 else "🔴"
+            sign = "+" if c.alpha_usd >= 0 else ""
+            lines.append(
+                f"{icon} <b>vs {esc(c.benchmark_name)}</b> ({c.trades_replayed} trades replayed)\n"
+                f"   ▸ Same cashflows in {c.benchmark_ticker}: <code>${c.benchmark_value_usd:,.2f}</code>\n"
+                f"   ▸ Alpha: <b><code>{sign}${c.alpha_usd:,.2f} ({sign}{c.alpha_pct}%)</code></b>"
+            )
+        await update.effective_message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
+    async def rebalance_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """12-Month SIP Drift Projection & Tax-Free Cashflow Rebalancing Plan."""
+        from investment_os.engines.rebalancer import compute_sip_drift_and_rebalance
+
+        with session_factory() as db:
+            rep = compute_sip_drift_and_rebalance(db)
+        lines = [
+            f"💠 <b>12-Month SIP Drift &amp; Tax-Free Rebalancer</b>\n{DIVIDER}",
+            f"▸ Current Net Worth: <code>₹{rep.current_net_worth_inr:,.0f}</code>",
+            f"▸ Active SIP Pace: <code>₹{rep.total_monthly_sip_inr:,.0f}/mo</code> → 12m Est. <code>₹{rep.projected_12m_net_worth_inr:,.0f}</code>\n",
+        ]
+        for r in rep.rows:
+            icon = "🟡" if abs(r.drift_12m_pct) > 4 else "🟢"
+            lines.append(
+                f"{icon} <b>{esc(r.bucket)}</b>: Now <code>{r.current_weight_pct}%</code> → "
+                f"12m <code>{r.projected_12m_weight_pct}%</code> (Target <code>{r.target_weight_pct}%</code>)\n"
+                f"   ▸ SIP: <code>₹{r.monthly_sip_inr:,.0f}/mo</code> → Rec <code>₹{r.recommended_monthly_sip_inr:,.0f}/mo</code>"
+            )
+        lines.append("\n<b>Tax-Free Action Plan (Zero Selling)</b>")
+        for tip in rep.summary_advice:
+            lines.append(f"▸ {esc(tip)}")
+        await update.effective_message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
+
     return {
         "supervisor": supervisor_cmd,
         "alert_price": alert_price_cmd,
@@ -371,4 +424,6 @@ def build_v3_handlers(
         "sips": sips_cmd,
         "sip_add": sip_add_cmd,
         "sip_remove": sip_remove_cmd,
+        "alpha": alpha_cmd,
+        "rebalance": rebalance_cmd,
     }

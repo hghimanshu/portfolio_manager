@@ -105,21 +105,56 @@ class StockResearchScoutAgent(BaseAgent):
             s.ticker
             for s in self._db.query(SecurityMaster).filter_by(in_phase1_universe=False).all()
         ]
-        gaps = ["Live fundamentals/prices must be refreshed via Finnhub/FMP/SEC EDGAR before rating changes."]
+        from investment_os.db.models import CompanyFundamental
+
+        fund_rows = (
+            self._db.query(CompanyFundamental)
+            .filter(CompanyFundamental.ticker.in_(tickers))
+            .order_by(CompanyFundamental.fetched_at.desc())
+            .all()
+            if tickers
+            else []
+        )
+        latest_pe: dict[str, str] = {}
+        for fr in fund_rows:
+            if fr.ticker not in latest_pe and fr.pe_ratio is not None:
+                latest_pe[fr.ticker] = f"{fr.pe_ratio:.1f}x"
+
+        sec_filings = (
+            self._db.query(NewsEvent)
+            .filter_by(event_type="sec_filing")
+            .order_by(NewsEvent.event_timestamp.desc())
+            .limit(10)
+            .all()
+        )
+        gaps = []
+        if not latest_pe:
+            gaps.append("No persisted FMP fundamentals yet — run weekly fundamentals sync.")
+        if not sec_filings:
+            gaps.append("No persisted SEC EDGAR filings yet — run weekly filings sync.")
 
         llm_note = self._llm.generate(
             system_prompt="You are an equity research analyst. Never invent prices or promote hype.",
-            user_prompt=f"Phase 1 US stock universe: {', '.join(tickers)}.",
+            user_prompt=(
+                f"Phase 1 US stock universe: {', '.join(tickers)}. "
+                f"Persisted P/E ratios: {latest_pe or 'none'}. "
+                f"Recent SEC filings: {[f.headline for f in sec_filings[:5]]}."
+            ),
             tier="cloud_primary",
         )
         return AgentResult(
             agent_id=self.agent_id,
-            summary=f"Phase 1 research scope verified: {len(tickers)} equities ({', '.join(tickers)}).",
-            confidence="MEDIUM",
+            summary=(
+                f"Phase 1 research scope verified: {len(tickers)} equities | "
+                f"Fundamentals: {len(latest_pe)}/{len(tickers)} | SEC filings tracked: {len(sec_filings)}."
+            ),
+            confidence="HIGH" if (latest_pe and sec_filings) else "MEDIUM",
             data_gaps=gaps,
             payload={
                 "in_scope_tickers": tickers,
                 "excluded_tickers": sorted(excluded),
+                "pe_ratios": latest_pe,
+                "sec_filings_count": len(sec_filings),
                 "llm_available": llm_note.available,
             },
             tokens_used=llm_note.tokens_used,

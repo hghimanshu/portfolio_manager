@@ -55,6 +55,10 @@ celery_app.conf.update(
             "task": "investment_os.earnings_prebrief_check",
             "schedule": crontab(hour=8, minute=0, day_of_week="mon-fri"),
         },
+        "weekly-fundamentals-and-ohlcv": {
+            "task": "investment_os.sync_fundamentals_and_ohlcv",
+            "schedule": crontab(hour=6, minute=30, day_of_week="sun"),
+        },
     },
 )
 
@@ -63,6 +67,21 @@ celery_app.conf.update(
 def health_ping() -> str:
     """Simple healthcheck task for Celery worker verification."""
     return "pong"
+
+
+@celery_app.task(name="investment_os.sync_fundamentals_and_ohlcv")
+def sync_fundamentals_and_ohlcv_task() -> dict[str, object]:
+    """Weekly backfill of historical OHLCV bars + FMP fundamentals + SEC EDGAR filings."""
+    from investment_os.providers.market.ohlcv import backfill_historical_ohlcv
+    from investment_os.providers.sync import sync_fundamentals_and_filings
+
+    cfg = get_settings()
+    with get_session_factory()() as db:
+        if PauseController(db).is_global_paused():
+            return {"status": "skipped_paused"}
+        ohlcv = asyncio.run(backfill_historical_ohlcv(db))
+        ff = asyncio.run(sync_fundamentals_and_filings(db, cfg))
+        return {"status": "ok", "ohlcv": ohlcv, "fundamentals_filings": ff}
 
 
 @celery_app.task(name="investment_os.run_agents")

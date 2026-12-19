@@ -70,13 +70,40 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
     .agent-item {{ background:var(--elev); border:1px solid var(--border); border-radius:10px; padding:12px; }}
     .agent-name {{ font-weight:600; font-size:13px; }}
     .agent-meta {{ font-size:12px; color:var(--muted); margin-top:4px; }}
+    .top-right {{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; }}
+    .modal-backdrop {{ display:none; position:fixed; inset:0; background:rgba(4,9,13,0.78); backdrop-filter:blur(4px); z-index:999; align-items:center; justify-content:center; padding:16px; }}
+    .modal-backdrop.open {{ display:flex; }}
+    .modal-card {{ background:var(--card); border:1px solid var(--accent); border-radius:14px; padding:22px; max-width:420px; width:100%; box-shadow:0 20px 50px rgba(0,0,0,0.6); }}
+    .modal-card h3 {{ margin:0 0 8px 0; color:var(--accent); font-size:14px; text-transform:uppercase; letter-spacing:.06em; }}
+    .modal-in {{ width:100%; background:var(--elev); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:10px 12px; font-size:13px; margin:12px 0; }}
+    .modal-in:focus {{ outline:none; border-color:var(--accent); }}
+    .modal-actions {{ display:flex; justify-content:flex-end; gap:8px; margin-top:8px; }}
   </style>
 </head>
 <body>
 <div class="wrap">
   <div class="topbar">
     <div class="brand">💠 Investment OS <span class="badge">Read-Only · Zero Trading Permissions</span></div>
-    <div id="topStatusPill" class="pill"></div>
+    <div class="top-right">
+      <button id="authToggleBtn" class="action-btn" style="display:none"></button>
+      <div id="topStatusPill" class="pill"></div>
+    </div>
+  </div>
+
+  <!-- HttpOnly Session Unlock Modal -->
+  <div id="authModal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3>🔐 Unlock Dashboard APIs</h3>
+      <div class="sub">Enter your <code>API_ADMIN_TOKEN</code> from <code>.env</code> once. It is stored as an <b>HttpOnly</b> session cookie for 7 days so all <code>/api/viz/*</code> JSON links and the 1-click Sync button work directly in your browser.</div>
+      <form id="authForm">
+        <input id="authTokenInput" class="modal-in" type="password" placeholder="Paste API_ADMIN_TOKEN..." autocomplete="current-password" required />
+        <div id="authErr" class="sub neg" style="min-height:18px"></div>
+        <div class="modal-actions">
+          <button type="button" id="authCancelBtn" class="filter-btn">Cancel</button>
+          <button type="submit" id="authSubmitBtn" class="action-btn">Unlock APIs</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <div class="tabs">
@@ -173,13 +200,14 @@ def render_obsidian_mint_dashboard(payload: dict[str, Any]) -> str:
     </div>
     <div class="card" style="margin-top:16px">
       <h3>Read-Only Visualization JSON APIs</h3>
+      <div id="vizApiHint" class="sub" style="margin-bottom:8px"></div>
       <div class="pills">
-        <a class="pill" href="/api/viz/overview" target="_blank">/api/viz/overview</a>
-        <a class="pill" href="/api/viz/allocation" target="_blank">/api/viz/allocation</a>
-        <a class="pill" href="/api/viz/holdings" target="_blank">/api/viz/holdings</a>
-        <a class="pill" href="/api/viz/performance" target="_blank">/api/viz/performance</a>
-        <a class="pill" href="/api/viz/tax" target="_blank">/api/viz/tax</a>
-        <a class="pill" href="/api/viz/supervisor" target="_blank">/api/viz/supervisor</a>
+        <a class="pill viz-api-link" href="/api/viz/overview" target="_blank">/api/viz/overview</a>
+        <a class="pill viz-api-link" href="/api/viz/allocation" target="_blank">/api/viz/allocation</a>
+        <a class="pill viz-api-link" href="/api/viz/holdings" target="_blank">/api/viz/holdings</a>
+        <a class="pill viz-api-link" href="/api/viz/performance" target="_blank">/api/viz/performance</a>
+        <a class="pill viz-api-link" href="/api/viz/tax" target="_blank">/api/viz/tax</a>
+        <a class="pill viz-api-link" href="/api/viz/supervisor" target="_blank">/api/viz/supervisor</a>
       </div>
     </div>
   </section>
@@ -392,15 +420,102 @@ document.getElementById('holdingSearch').addEventListener('input', renderHolding
 document.getElementById('holdingSort').addEventListener('change', renderHoldings);
 renderHoldings();
 
+// Dashboard HttpOnly Session Unlock / Lock
+const authState = DATA.auth || {{ required: false, unlocked: true }};
+const authBtn = document.getElementById('authToggleBtn');
+const authModal = document.getElementById('authModal');
+const authForm = document.getElementById('authForm');
+const authInput = document.getElementById('authTokenInput');
+const authErr = document.getElementById('authErr');
+const vizApiHint = document.getElementById('vizApiHint');
+let pendingVizUrl = null;
+
+function renderAuthUI() {{
+  if (!authState.required) {{
+    authBtn.style.display = 'none';
+    vizApiHint.textContent = 'Direct JSON feeds (local dev mode — no admin token configured).';
+    return;
+  }}
+  authBtn.style.display = 'inline-block';
+  if (authState.unlocked) {{
+    authBtn.textContent = '🟢 APIs Unlocked · Lock';
+    vizApiHint.textContent = '🟢 Session unlocked via HttpOnly cookie — click any endpoint to inspect live JSON.';
+  }} else {{
+    authBtn.textContent = '🔐 Unlock APIs';
+    vizApiHint.textContent = '🔐 Protected by API_ADMIN_TOKEN — click "Unlock APIs" above (or any pill below) to unlock for 7 days.';
+  }}
+}}
+function openAuthModal(nextUrl) {{
+  pendingVizUrl = nextUrl || null;
+  authErr.textContent = '';
+  authInput.value = '';
+  authModal.classList.add('open');
+  setTimeout(() => authInput.focus(), 50);
+}}
+function closeAuthModal() {{
+  authModal.classList.remove('open');
+  pendingVizUrl = null;
+}}
+authBtn.addEventListener('click', async () => {{
+  if (!authState.unlocked) {{ openAuthModal(null); return; }}
+  await fetch('/api/auth/logout', {{ method: 'POST', credentials: 'same-origin' }});
+  authState.unlocked = false;
+  renderAuthUI();
+}});
+document.getElementById('authCancelBtn').addEventListener('click', closeAuthModal);
+authModal.addEventListener('click', (e) => {{ if (e.target === authModal) closeAuthModal(); }});
+authForm.addEventListener('submit', async (e) => {{
+  e.preventDefault();
+  authErr.textContent = '';
+  const submitBtn = document.getElementById('authSubmitBtn');
+  submitBtn.disabled = true;
+  try {{
+    const r = await fetch('/api/auth/session', {{
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ token: authInput.value }}),
+    }});
+    if (r.ok) {{
+      authState.unlocked = true;
+      const target = pendingVizUrl;
+      closeAuthModal();
+      renderAuthUI();
+      if (target) window.open(target, '_blank');
+    }} else {{
+      authErr.textContent = '🔴 Invalid API_ADMIN_TOKEN. Check your .env file.';
+    }}
+  }} catch (err) {{
+    authErr.textContent = '🔴 Network error: ' + err;
+  }} finally {{
+    submitBtn.disabled = false;
+  }}
+}});
+document.querySelectorAll('.viz-api-link').forEach(a => a.addEventListener('click', (e) => {{
+  if (authState.required && !authState.unlocked) {{
+    e.preventDefault();
+    openAuthModal(a.getAttribute('href'));
+  }}
+}}));
+renderAuthUI();
+
 // 1-Click Live Sync + Run All 9 Agents button in Mission Control
 document.getElementById('refreshAgentsBtn').addEventListener('click', async (e) => {{
+  if (authState.required && !authState.unlocked) {{
+    openAuthModal(null);
+    return;
+  }}
   const btn = e.target; const msg = document.getElementById('refreshMsg');
   btn.disabled = true; btn.textContent = '⏳ Syncing live quotes & running 9 agents...';
   msg.textContent = 'Running Finnhub/FX sync and all 9 specialist agents...';
   try {{
-    const r = await fetch('/api/viz/refresh', {{ method: 'POST' }});
+    const r = await fetch('/api/viz/refresh', {{ method: 'POST', credentials: 'same-origin' }});
     if (r.ok) {{ msg.textContent = '🟢 Sync complete! Reloading dashboard...'; location.reload(); }}
-    else {{ msg.textContent = '🟡 Auth token required or sync failed (status ' + r.status + '). Run /sync_market and /review in Telegram.'; }}
+    else if (r.status === 401) {{
+      authState.unlocked = false; renderAuthUI(); openAuthModal(null);
+      msg.textContent = '🔐 Session locked — please unlock with your API_ADMIN_TOKEN.';
+    }}
+    else {{ msg.textContent = '🟡 Sync failed (status ' + r.status + '). Run /sync_market and /review in Telegram.'; }}
   }} catch (err) {{ msg.textContent = '🔴 Network error: ' + err; }}
   finally {{ btn.disabled = false; btn.textContent = '🔄 Sync Live Quotes & Run All 9 Agents'; }}
 }});

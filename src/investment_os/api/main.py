@@ -1,11 +1,14 @@
 """FastAPI service: healthchecks and internal system status."""
 
+import hashlib
+import hmac
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
 import redis
-from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Response, status
 from fastapi.responses import HTMLResponse
+from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -45,17 +48,79 @@ app = FastAPI(
 )
 
 
+SESSION_COOKIE_NAME = "inv_os_admin"
+
+
+def _session_cookie_digest(admin_token: str) -> str:
+    return hmac.new(
+        admin_token.encode("utf-8"),
+        b"investment_os_dashboard_session_v1",
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _is_valid_admin_request(
+    cfg: Settings,
+    authorization: str | None,
+    session_cookie: str | None,
+) -> bool:
+    if not cfg.api_admin_token:
+        return True
+    expected_header = f"Bearer {cfg.api_admin_token}"
+    if authorization and hmac.compare_digest(authorization, expected_header):
+        return True
+    return bool(
+        session_cookie
+        and hmac.compare_digest(session_cookie, _session_cookie_digest(cfg.api_admin_token))
+    )
+
+
 def _check_admin_token(
     cfg: Annotated[Settings, Depends(get_settings)],
     authorization: str | None = Header(default=None),
+    inv_os_admin: str | None = Cookie(default=None),
 ) -> None:
-    if cfg.api_admin_token:
-        expected = f"Bearer {cfg.api_admin_token}"
-        if authorization != expected:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid or missing admin token.",
-            )
+    if not _is_valid_admin_request(cfg, authorization, inv_os_admin):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing admin token.",
+        )
+
+
+class SessionUnlockRequest(BaseModel):
+    token: str
+
+
+@app.post("/api/auth/session")
+def unlock_dashboard_session(
+    body: SessionUnlockRequest,
+    response: Response,
+    cfg: Annotated[Settings, Depends(get_settings)],
+) -> dict[str, Any]:
+    """Verify API_ADMIN_TOKEN once and set an HttpOnly SameSite=Lax browser cookie."""
+    if not cfg.api_admin_token:
+        return {"status": "ok", "unlocked": True, "auth_required": False}
+    if not hmac.compare_digest(body.token.strip(), cfg.api_admin_token):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid admin token.",
+        )
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=_session_cookie_digest(cfg.api_admin_token),
+        httponly=True,
+        samesite="lax",
+        max_age=60 * 60 * 24 * 7,
+        path="/",
+    )
+    return {"status": "ok", "unlocked": True, "auth_required": True}
+
+
+@app.post("/api/auth/logout")
+def lock_dashboard_session(response: Response) -> dict[str, Any]:
+    """Clear the HttpOnly dashboard session cookie."""
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"status": "ok", "unlocked": False}
 
 
 app.include_router(build_viz_router(_check_admin_token))
@@ -147,9 +212,15 @@ def dashboard_summary(db: Annotated[Session, Depends(get_db)]) -> dict[str, Any]
 
 
 @app.get("/dashboard", response_class=HTMLResponse)
-def read_only_dashboard(db: Annotated[Session, Depends(get_db)]) -> HTMLResponse:
+def read_only_dashboard(
+    db: Annotated[Session, Depends(get_db)],
+    cfg: Annotated[Settings, Depends(get_settings)],
+    inv_os_admin: str | None = Cookie(default=None),
+) -> HTMLResponse:
     """Private read-only Obsidian Mint interactive dashboard (bound to 127.0.0.1 / Tailscale)."""
+    unlocked = _is_valid_admin_request(cfg, None, inv_os_admin)
     payload = {
+        "auth": {"required": bool(cfg.api_admin_token), "unlocked": unlocked},
         "overview": build_viz_overview(db),
         "allocation": build_viz_allocation(db),
         "holdings": build_viz_holdings(db),
